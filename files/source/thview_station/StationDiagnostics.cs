@@ -326,13 +326,15 @@ public partial class StationForm {
         ShowDrawerTab(1);Application.DoEvents();
         bool depthViewShown=depthView.Visible&&!jointPanel.Visible;
         bool titleFollows=drawerView.Text.StartsWith("深度图");
-        ShowDrawerTab(2);Application.DoEvents();
+        // 走一次真实点击（PerformClick），证明菜单项真的接上了，而不是只有函数能切。
+        drawerViewMenu.Items[2].PerformClick();Application.DoEvents();
+        bool menuClickWorks=drawerTab==2&&depthView.Visible&&drawerView.Text.StartsWith("黑底骨骼");
         bool skeletonViewShown=depthView.Visible&&rightPaneMode.SelectedIndex==1;
         ShowDrawerTab(3);Application.DoEvents();
         bool logViewShown=drawerLog.Visible&&!depthView.Visible;
         ShowDrawerTab(0);Application.DoEvents();
-        check("drawer_view_switch",()=>depthViewShown&&titleFollows&&skeletonViewShown&&logViewShown,
-            "depth="+depthViewShown+" title="+titleFollows+" skeleton="+skeletonViewShown+" log="+logViewShown);
+        check("drawer_view_switch",()=>depthViewShown&&titleFollows&&menuClickWorks&&skeletonViewShown&&logViewShown,
+            "depth="+depthViewShown+" title="+titleFollows+" menu="+menuClickWorks+" skeleton="+skeletonViewShown+" log="+logViewShown);
         bool savedDrawerState=drawerOpen;
         SetDrawerOpen(false);Application.DoEvents();
         bool collapsedOk=split.Panel2Collapsed;
