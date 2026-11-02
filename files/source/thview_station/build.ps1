@@ -57,7 +57,11 @@ try{
     if(Test-Path $native){Add-File $native ($prefix+'app/windows_capture/ms01_capture_win.exe')}
     foreach($name in @('ms01_capture_win.cpp','MS01SingleFile.manifest')){$file=Join-Path $sourceRoot $name;if(Test-Path $file){Add-File $file ($prefix+'source/'+$name);if([IO.Path]::GetFullPath($file) -ne (Join-Path $projectFolder $name)){Copy-Item -LiteralPath $file -Destination (Join-Path $projectFolder $name) -Force}}}
     Add-File (Join-Path $PSScriptRoot 'README.md') ($prefix+'source/README.md')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $Output '使用教程.md') -Force
+    # 操作手册比源码 README 长得多（含标定、模型选择、验收边界、录制回放）。以前无条件
+    # 用 README.md 覆盖 使用教程.md，出一次包就把手册换成薄版本，而且没人会发现。
+    $manual=Join-Path $PSScriptRoot '使用教程.md'
+    if(!(Test-Path $manual)){$manual=Join-Path $PSScriptRoot 'README.md'}
+    Copy-Item -LiteralPath $manual -Destination (Join-Path $Output '使用教程.md') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'GPU运行教程.md') -Destination (Join-Path $Output 'GPU运行教程.md') -Force
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination (Join-Path $projectFolder 'README.md') -Force
     [IO.File]::WriteAllText((Join-Path $Output '工程导航.md'),"# 源码入口`n`n打开 [完整工程导航](source/thview_station/工程导航.md) 查看每个文件的职责。`n`n用 VS Code 打开同目录 MS01_Workstation.code-workspace，可以直接浏览 source 下的源码。`n",$utf8)
