@@ -109,7 +109,7 @@ public partial class StationForm : Form {
         jointPanel.RowStyles.Add(new RowStyle(SizeType.Absolute,22));
         jointPanel.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         drawerHint.Dock=DockStyle.Fill;drawerHint.TextAlign=ContentAlignment.MiddleLeft;
-        drawerHint.Text="距离列：\"234 → 23 cm*\" 前一个数是 SDK 原始单位，带 * 的按厂商 CV_16UC1 毫米约定换算，未做现场标定。点一行 → 画面上高亮该关节。";
+        drawerHint.Text="距离列：\"234 → 23 cm*\" 前一个数是 SDK 原始单位，带 * 的按厂商 CV_16UC1 毫米约定换算，未做现场标定。角度列带\"平\"的是图像平面角（会随视角变化），标定内参后才是三维夹角。点一行 → 画面上高亮该关节。";
         drawerHint.ForeColor=Color.FromArgb(140,170,192);drawerHint.Font=new Font("Microsoft YaHei UI",8f);
         drawerHint.BackColor=Color.FromArgb(13,21,31);
         jointTable.Dock=DockStyle.Fill;jointTable.View=View.Details;jointTable.FullRowSelect=true;
@@ -120,8 +120,9 @@ public partial class StationForm : Form {
         jointTable.BackColor=Color.FromArgb(9,15,22);jointTable.ForeColor=Color.FromArgb(226,238,246);
         // X/Y stay in the row data (highlight + CSV) but not as columns: at a
         // 470 px panel they only fit as "1..", which helps nobody.
-        jointTable.Columns.Add("关节",96);jointTable.Columns.Add("可见性",58);
-        jointTable.Columns.Add("距离",130);jointTable.Columns.Add("状态 / 不可用原因",170);
+        jointTable.Columns.Add("关节",82);jointTable.Columns.Add("可见性",54);
+        jointTable.Columns.Add("距离",96);jointTable.Columns.Add("状态 / 原因",118);
+        jointTable.Columns.Add("角度 / 手势",72);
         jointTable.SelectedIndexChanged+=(s,e)=>HighlightSelectedJoint();
         jointPanel.Controls.Add(drawerHint,0,0);
         jointPanel.Controls.Add(jointTable,0,1);

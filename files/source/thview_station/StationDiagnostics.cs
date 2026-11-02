@@ -110,9 +110,16 @@ public partial class StationForm {
         var keypoints=new Dictionary<string,object>();
         var pose=new List<object>();for(int i=0;i<33;i++)pose.Add(new object[]{0.2+i*0.01,0.3+i*0.005,0.0,0.9});
         var ranges=new object[33];
-        keypoints["people"]=new object[]{new Dictionary<string,object>{{"id",1},{"pose33_model",pose},{"range33",ranges}}};
+        // 角度与手势都是 Python 侧算好、C# 只负责显示的字段，这里按真实发布结构造。
+        var angles=new Dictionary<string,object>{
+            {"左肘",new Dictionary<string,object>{{"angle_deg",96.0},{"plane","3d"},{"method","back_projection"}}},
+            {"左膝",new Dictionary<string,object>{{"angle_deg",178.0},{"plane","image"},{"method","image_plane"}}}};
+        keypoints["people"]=new object[]{new Dictionary<string,object>{{"id",1},{"pose33_model",pose},{"range33",ranges},{"angles",angles}}};
         var hands=new List<object>();for(int i=0;i<21;i++)hands.Add(new object[]{0.5+i*0.002,0.4,0.0});
-        keypoints["hands21"]=new object[]{new Dictionary<string,object>{{"points",hands},{"part","left"}}};
+        keypoints["hands21"]=new object[]{new Dictionary<string,object>{{"points",hands},{"part","left"},
+            {"gesture",new Dictionary<string,object>{{"label","比二"},{"certain",true},{"code","victory"}}}}};
+        keypoints["roi"]=new Dictionary<string,object>{{"text","门口 2 人"},
+            {"counts",new Dictionary<string,object>{{"门口",2}}}};
         bool drawOk=false;int drawnPixels=0;
         using(var frame=new Bitmap(640,480)){
             StationRenderer.LastError=null;
@@ -174,7 +181,19 @@ public partial class StationForm {
         RefreshJointTable(true);
         int jointRows=jointTable.Items.Count;
         check("joint_table_rows",()=>jointRows>=33,"rows="+jointRows);
-        check("joint_table_columns",()=>jointTable.Columns.Count==4,"cols="+jointTable.Columns.Count);
+        check("joint_table_columns",()=>jointTable.Columns.Count==5,"cols="+jointTable.Columns.Count);
+        string elbowAngle="",kneeAngle="",handGesture="";
+        foreach(var row in lastJointRows){
+            if(row[0]=="左肘")elbowAngle=row[4];
+            if(row[0]=="左膝")kneeAngle=row[4];
+            if(row[0].StartsWith("左手 1 "))handGesture=row[4];
+        }
+        check("joint_angle_column",()=>elbowAngle=="96°","got "+elbowAngle);
+        // 图像平面角必须带"平"，否则操作员会当成真实解剖角
+        check("joint_angle_plane_marked",()=>kneeAngle=="178°平","got "+kneeAngle);
+        check("hand_gesture_in_table",()=>handGesture=="比二","got "+handGesture);
+        check("overlay_gesture_and_roi",()=>{string value=OverlayText();
+            return value.Contains("比二")&&value.Contains("门口 2 人");},OverlayText());
         Application.DoEvents();
         check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
             "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);

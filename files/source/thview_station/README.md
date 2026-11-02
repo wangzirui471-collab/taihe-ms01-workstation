@@ -73,6 +73,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\source\thview_station\
 - 会话自检：`files\app\StationUI.exe --replay-check <会话目录>` 写 `replay_check.json`；Python 侧另有 `app\thview_station\replay_check.py <会话目录>`。
 - 本轮实测：界面自检 75 项（含 9 项回放断言）全通过；录制单测 10 项通过；真实推理链路录出的会话被 Python 与 C# 双向读通，含 zlib 深度与 JPEG IR。未验：连续有人场景下的长时录制稳定性、真实码率下的体积与上限到达时间。
 
+## 两点距离、关节角度、手势、ROI
+
+- **两点距离 / 关节角**：`pose_metrics.py`。厂商不给内参，所以没有 `files\config\intrinsics.json` 时只给"沿光轴深度差 + 像素距离"，角度标"平"（图像平面角）；用 `thview_station\calibrate_intrinsics.py`（已知宽度的板，fx = 像素宽×距离/板宽）标一次，才是三维距离与三维夹角。主点按画面中心估计，`source` 字段记录来源。
+- **手势**：`gesture.py`，用已有 21 点做几何判定（张开/握拳/比一/比二/比三/比四/OK/捏取），不加模型、不占帧率；边界情况判"不确定"而不是硬猜；只有 2D 点，不判断手指朝向。
+- **ROI 计数**：`roi_counter.py`，读 `files\config\roi.json`（归一化多边形），连续 N 帧在框内才算进入，人消失后等宽限时间才记离开，事件写 `files\outputs\roi_events.jsonl`。**画框界面还没做**，目前只能写配置。
+- 界面落点：关节表第 5 列「角度 / 手势」、画面右上角摘要（手势 + ROI 人数）、导出 CSV 增加角度列。
+- 本轮实测：界面自检 79 项（含 4 项角度/手势/ROI 断言）全通过；Python 单测 106 项通过（几何 17 / 手势 15 / ROI 16 为新增）。**未验**：真人手势准确率、真实标定板的内参精度、真实人员进出计数。
+
 ## 程序内人工标注与数据库
 
 1. 文件 → 标注与训练…（或“标注 / 训练”页的“打开标注与训练（人工点选）”）。

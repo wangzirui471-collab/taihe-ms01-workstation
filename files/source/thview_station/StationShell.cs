@@ -638,6 +638,7 @@ public partial class StationForm {
             foreach(var entry in rangeList??new object[0]){
                 var map=entry as Dictionary<string,object>;if(map!=null)rangeItems.Add(map);
             }
+            var angleMap=AngleMap(first);
             int index=0;
             foreach(var point in pose??new object[0]){
                 if(index>=33)break;
@@ -645,10 +646,14 @@ public partial class StationForm {
                 var list=new List<double>();
                 if(values!=null)foreach(var v in values)list.Add(Convert.ToDouble(v));
                 var item=index<rangeItems.Count?rangeItems[index]:null;
-                rows.Add(JointRow(index<BodyNames.Length?BodyNames[index]:"关节 "+index,list,item));
+                string name=index<BodyNames.Length?BodyNames[index]:"关节 "+index;
+                string angle="",found;
+                // TryGetValue 未命中会把 out 置 null，不能直接往已初始化的变量里取。
+                if(angleMap.TryGetValue(name,out found)&&found!=null)angle=found;
+                rows.Add(JointRow(name,list,item,angle));
                 index++;
             }
-            if(personCount>1)rows.Add(new string[]{"另有 "+(personCount-1)+" 人未列出","-","-","数据表只展开第 1 人","-","-"});
+            if(personCount>1)rows.Add(new string[]{"另有 "+(personCount-1)+" 人未列出","-","-","数据表只展开第 1 人","--","-","-"});
         }
         object handsValue;
         var hands=data.TryGetValue("hands21",out handsValue)?handsValue as System.Collections.IEnumerable:null;
@@ -664,6 +669,7 @@ public partial class StationForm {
             object partValue;
             string part=hand.TryGetValue("part",out partValue)&&partValue!=null?Convert.ToString(partValue):"";
             string side=part=="left"?"左手":(part=="right"?"右手":"未归属手");
+            string gesture=HandGesture(hand);
             int index=0;
             foreach(var point in points??new object[0]){
                 if(index>=21)break;
@@ -671,13 +677,14 @@ public partial class StationForm {
                 var list=new List<double>();
                 if(values!=null)foreach(var v in values)list.Add(Convert.ToDouble(v));
                 var item=index<rangeItems.Count?rangeItems[index]:null;
-                rows.Add(JointRow(side+" "+(index+1)+" 点",list,item));
+                // 手部点没有关节角，第 5 列放"这只手当前的手势"，只在第一行出现。
+                rows.Add(JointRow(side+" "+(index+1)+" 点",list,item,index==0&&gesture.Length>0?gesture:""));
                 index++;
             }
         }
         return rows;
     }
-    static string[] JointRow(string name,List<double> point,Dictionary<string,object> range){
+    static string[] JointRow(string name,List<double> point,Dictionary<string,object> range,string angle){
         string x="--",y="--",visible="--",distance="--",state="无数据";
         if(point.Count>=2){x=(point[0]*640).ToString("0");y=(point[1]*480).ToString("0");}
         if(point.Count>=4)visible=point[3].ToString("0.00");
@@ -697,7 +704,38 @@ public partial class StationForm {
             state=(ok?"有效":"不可用")+(reason.Length>0?" · "+reason:"");
         }
         if(!usable&&state=="无数据")state="不可用 · 该点可见性低";
-        return new string[]{name,visible,distance,state,x,y};
+        return new string[]{name,visible,distance,state,angle.Length>0?angle:"--",x,y};
+    }
+
+    // 角度取 Python 侧算好的值：三维角只在有内参时才有，图像平面角要标出来，
+    // 别让操作员把投影角当成真实解剖角。
+    static Dictionary<string,string> AngleMap(Dictionary<string,object> person){
+        var map=new Dictionary<string,string>();
+        object value;
+        if(person==null||!person.TryGetValue("angles",out value))return map;
+        var angles=value as Dictionary<string,object>;
+        if(angles==null)return map;
+        foreach(var pair in angles){
+            var detail=pair.Value as Dictionary<string,object>;
+            if(detail==null)continue;
+            object degrees,plane;
+            if(!detail.TryGetValue("angle_deg",out degrees)||degrees==null)continue;
+            double parsed;
+            if(!double.TryParse(Convert.ToString(degrees),out parsed))continue;
+            bool flat=detail.TryGetValue("plane",out plane)&&Convert.ToString(plane)!="3d";
+            map[pair.Key]=parsed.ToString("0")+"°"+(flat?"平":"");
+        }
+        return map;
+    }
+    static string HandGesture(Dictionary<string,object> hand){
+        object value;
+        if(hand==null||!hand.TryGetValue("gesture",out value))return "";
+        var gesture=value as Dictionary<string,object>;
+        if(gesture==null)return "";
+        object label,certain;
+        string text=gesture.TryGetValue("label",out label)&&label!=null?Convert.ToString(label):"";
+        bool confirmed=gesture.TryGetValue("certain",out certain)&&certain!=null&&Convert.ToBoolean(certain);
+        return confirmed?text:"";
     }
     List<string[]> lastJointRows=new List<string[]>();
     void RefreshJointTable(bool force){
@@ -725,7 +763,7 @@ public partial class StationForm {
         int index=jointTable.SelectedIndices[0];
         if(index<0||index>=lastJointRows.Count)return;
         double x,y;
-        if(!double.TryParse(lastJointRows[index][4],out x)||!double.TryParse(lastJointRows[index][5],out y))return;
+        if(!double.TryParse(lastJointRows[index][5],out x)||!double.TryParse(lastJointRows[index][6],out y))return;
         var point=new PointF((float)(x/640f),(float)(y/480f));
         picture.SetHighlight(point);depthPicture.SetHighlight(point);
     }
@@ -736,11 +774,37 @@ public partial class StationForm {
             Directory.CreateDirectory(Path.Combine(root,"outputs"));
             string path=Path.Combine(root,"outputs","joint_data_"+DateTime.Now.ToString("yyyyMMdd_HHmmss")+".csv");
             var text=new StringBuilder();
-            text.AppendLine("关节,可见性,距离(原始→按毫米换算;未现场标定),状态,X像素,Y像素");
+            text.AppendLine("关节,可见性,距离(原始→按毫米换算;未现场标定),状态,角度(平=图像平面角),X像素,Y像素");
             foreach(var row in lastJointRows)text.AppendLine(string.Join(",",row));
             File.WriteAllText(path,text.ToString(),new UTF8Encoding(true));
             UiLog("已导出本帧关节数据："+path);
         }catch(Exception error){UiLog("导出失败："+error.Message);}
+    }
+    // 画面右上角那行只放"当前真正值得看"的两件事：手在做什么、哪个区域有几个人。
+    // 都不成立时返回空串，别用占位符把 HUD 撑长。
+    string OverlayText(){
+        var parts=new List<string>();
+        if(lastKeypoints!=null){
+            object value;
+            var hands=lastKeypoints.TryGetValue("hands21",out value)?value as System.Collections.IEnumerable:null;
+            foreach(var item in hands??new object[0]){
+                var hand=item as Dictionary<string,object>;
+                string gesture=HandGesture(hand);
+                if(gesture.Length==0)continue;
+                object part;
+                string side=hand!=null&&hand.TryGetValue("part",out part)&&part!=null?Convert.ToString(part):"";
+                parts.Add((side=="left"?"左":(side=="right"?"右":""))+gesture);
+            }
+            if(lastKeypoints.TryGetValue("roi",out value)){
+                var roi=value as Dictionary<string,object>;
+                object text;
+                if(roi!=null&&roi.TryGetValue("text",out text)&&text!=null){
+                    string summary=Convert.ToString(text);
+                    if(summary.Length>0&&summary!="无 ROI")parts.Add(summary);
+                }
+            }
+        }
+        return string.Join(" · ",parts.ToArray());
     }
     void RefreshLegacy(){
         if(legacyProc==null||legacyDir==null)return;
@@ -935,9 +999,11 @@ public partial class StationForm {
                     if(seconds>0.2){inferFps=inferFps*.6+((processed-lastProcessed)/seconds)*.4;}
                 }
                 lastFpsAt=nowFps;lastProcessed=processed;
-                hudRight.Text=useChinese
+                string overlay=OverlayText();
+                hudRight.Text=(useChinese
                     ?("推理 "+inferFps.ToString("0.0")+" fps · 显示 "+displayFps.ToString("0.0")+" fps")
-                    :(inferFps.ToString("0.0")+" fps infer · "+displayFps.ToString("0.0")+" fps display");
+                    :(inferFps.ToString("0.0")+" fps infer · "+displayFps.ToString("0.0")+" fps display"))
+                    +(overlay.Length>0?" · "+overlay:"");
             }
         }catch(IOException){}
         catch(Exception error){UiLog("刷新异常："+error.Message);}

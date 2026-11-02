@@ -42,6 +42,9 @@ from person_features import deduplicate_poses
 from pose_ranges import body_ranges,torso_range,tracking_detection,renderable_pose,draw_ranges
 from depth_fusion import annotate_points,sample_depth
 from session_recorder import SessionRecorder, control_wanted
+import gesture
+import pose_metrics
+import roi_counter
 import partial_body
 
 OUT = ROOT.parent / 'outputs/hand_face_viewer'
@@ -664,6 +667,10 @@ def main():
     parser.add_argument('--record-max-gb',type=float,default=4.0,
                         help='Stop a recording when its folder reaches this size')
     parser.add_argument('--no-record',action='store_true',help='Ignore the recording control file entirely')
+    parser.add_argument('--intrinsics',type=Path,default=None,
+                        help='Camera intrinsics json (fx/fy/cx/cy); defaults to <config>/intrinsics.json')
+    parser.add_argument('--roi-config',type=Path,default=None,
+                        help='ROI regions json; defaults to <config>/roi.json (absent means no ROI)')
     parser.add_argument('--depth-preview',action='store_true',help='Also publish latest_depth.png (colour-mapped SDK depth)')
     parser.add_argument('--raw-preview',action='store_true',help='Publish the plain IR frame; the workstation page draws skeleton and labels itself')
     parser.add_argument('--no-fallback',action='store_true',help='Disable the YOLO body fallback (source of chair false positives at rest)')
@@ -833,6 +840,23 @@ def main():
             stats['recording'] = dict(state='error', error=str(error))
     if recorder is not None:
         print(f'RECORD_READY control={record_control} dir={record_dir}', flush=True)
+    # 内参与 ROI 都是可选增强：没有就照常跑，只是不给三维距离、不做计数。
+    config_dir = ROOT.parent/'config'
+    intrinsics_path = args.intrinsics or config_dir/'intrinsics.json'
+    intrinsics = pose_metrics.Intrinsics.load(intrinsics_path) if intrinsics_path else None
+    print(('INTRINSICS_OK ' + intrinsics.describe()) if intrinsics is not None
+          else f'INTRINSICS_ABSENT ({intrinsics_path}): 只给轴向深度差与图像平面角', flush=True)
+    roi_path = args.roi_config or config_dir/'roi.json'
+    roi = roi_counter.RoiCounter.load(roi_path) if Path(roi_path).is_file() else None
+    roi_log = None
+    if roi is not None:
+        print(f'ROI_OK regions={[region.name for region in roi.regions]}', flush=True)
+        try:
+            roi_log = (OUT/'roi_events.jsonl').open('a', encoding='utf-8')
+        except OSError as error:
+            print('ROI_LOG_FAILED '+str(error), flush=True)
+    else:
+        print(f'ROI_ABSENT ({roi_path}): 不做区域计数', flush=True)
     try:
         if args.native_capture:
             if os.name != 'nt' or args.capture or args.shared_frame:
@@ -1231,6 +1255,47 @@ def main():
                 stats['leg_corrected_ids'] = [pid for pid,info in engine.last_leg_refinement.items() if info['corrected']]
                 stats['body_stabilized_ids']=[pid for pid,info in engine.last_body_stability.items() if info['corrected']]
                 stats['body_sources']=engine.last_body_sources
+                # 手势与关节角都在已有数据上算，不额外跑模型；失败只记一行日志，
+                # 不能因为一个几何量算不出来就把画面停掉。
+                gestures = {}
+                if hands21:
+                    try:
+                        gestures = gesture.classify_hands(hands21)
+                        for hand in hands21:
+                            verdict = gestures.get(hand.get('part'))
+                            if verdict is not None:
+                                hand['gesture'] = dict(code=verdict.code, label=verdict.label,
+                                                       certain=verdict.certain,
+                                                       confidence=verdict.confidence,
+                                                       reason=verdict.reason)
+                        stats['gesture_text'] = gesture.summary(gestures)
+                    except Exception as error:
+                        print('GESTURE_FAILED '+str(error), flush=True)
+                angles_by_id = {}
+                if people:
+                    try:
+                        for pid, arr, _ in people:
+                            points = pose_metrics.points_from_keypoints(
+                                dict(pose33_model=arr.tolist()), range_by_id.get(pid))
+                            angles_by_id[pid] = pose_metrics.joint_angles(points, intrinsics)
+                    except Exception as error:
+                        print('ANGLES_FAILED '+str(error), flush=True)
+                roi_result = None
+                if roi is not None:
+                    try:
+                        positions = roi_counter.people_positions(
+                            [dict(id=pid, pose33_model=arr.tolist()) for pid, arr, _ in people])
+                        fresh_events = roi.update(positions, time.monotonic()-started)
+                        if fresh_events:
+                            for event in fresh_events:
+                                roi_log.write(json.dumps(event, ensure_ascii=False)+'\n')
+                            roi_log.flush()
+                            stats['roi_events'] = len(roi.events)
+                        roi_result = dict(counts=roi.counts(), text=roi.summary(),
+                                          events=fresh_events, dwell_total=len(roi.events))
+                        stats['roi_text'] = roi.summary()
+                    except Exception as error:
+                        print('ROI_FAILED '+str(error), flush=True)
                 keypoints = dict(sequence=sequence, sdk_timestamp=sdk_timestamp,
                                  coordinate_system='normalized IR image; model_z relative, NOT measured ToF depth',
                                  image_size=[640,480], rotation=rotation, mirror_display_only=mirror,
@@ -1238,11 +1303,16 @@ def main():
                                  # their last pose, otherwise the overlay flickers
                                  # even though the hold cache claims to prevent it.
                                  people=[dict(id=pid, pose33=arr.tolist(),
-                                    pose33_model=(engine.last_model_poses.get(pid,arr)).tolist(),range33=range_by_id[pid])
+                                    pose33_model=(engine.last_model_poses.get(pid,arr)).tolist(),range33=range_by_id[pid],
+                                    angles={name:dict(angle_deg=item['angle_deg'],plane=item['plane'],
+                                                      method=item['method'],notes=item['notes'])
+                                            for name,item in angles_by_id.get(pid,{}).items()})
                                     for pid, arr, _ in people if pid in range_by_id],
                                  sdk_range=dict(source='same FrameMsg: depth + IR',scale_m=sdk_scale,
                                      scale_verified=args.depth_scale_verified,display_unit='cm' if sdk_scale else 'raw SDK units',
                                      measurement='surface range at the 2D landmark, not anatomical depth'),
+                                 intrinsics=(intrinsics.to_dict() if intrinsics is not None else None),
+                                 roi=roi_result,
                                  leg_refinement=engine.last_leg_refinement,
                                  body_stability=engine.last_body_stability,body_sources=engine.last_body_sources,
                                  body_states=engine.last_body_states,
@@ -1400,6 +1470,11 @@ def main():
         stats['error'] = str(exc)
         raise
     finally:
+        if roi_log is not None:
+            try:
+                roi_log.close()
+            except OSError:
+                pass
         if recorder is not None:
             # Close the take before anything else: a half-written tail would be
             # dropped by the reader anyway, but the manifest must say "finished".
