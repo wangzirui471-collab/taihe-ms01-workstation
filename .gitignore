@@ -1,0 +1,31 @@
+# 编译产物
+*.exe
+*.obj
+*.pdb
+rebuilt/
+_release*/
+
+# 便携运行环境与依赖（体积大，不入库）
+files/runtime/
+files/app/
+files/outputs/
+files/config/
+files/verification/
+gpu-deps/
+pose-win-deps/
+hand21-deps/
+mpl-cache/
+__pycache__/
+*.py[cod]
+
+# 模型权重（受上游许可约束，需自行获取）
+*.task
+*.onnx
+body-gpu-models/
+hand21-models/
+
+# 现场数据
+*.raw
+*.png.orig
+files/annotation_project/
+Taihe_Annotation_*/

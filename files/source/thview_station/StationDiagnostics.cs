@@ -1,0 +1,474 @@
+// 泰合 Taihe · TH-MS01 红外感知台：StationDiagnostics 模块（规范 V2.0：文件头 + 说明"为什么"）。
+﻿using System;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Diagnostics;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Collections.Generic;
+using System.Text;
+using System.Windows.Forms;
+
+public partial class StationForm {
+    public void SaveUiTest(string directory){Directory.CreateDirectory(directory);Show();Application.DoEvents();PerformLayout();Refresh();Application.DoEvents();
+        using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(Path.Combine(directory,"station_ui.png"),ImageFormat.Png);}
+        if(!connect.Enabled||disconnect.Enabled||tabs.TabPages.Count<2)throw new Exception("UI state self-test failed");
+        ToggleDevicePanel();Application.DoEvents();
+        if(deviceWindow!=null){deviceWindow.Show();Application.DoEvents();
+            using(var shot=new Bitmap(deviceWindow.Width,deviceWindow.Height)){
+                deviceWindow.DrawToBitmap(shot,new Rectangle(0,0,deviceWindow.Width,deviceWindow.Height));
+                shot.Save(Path.Combine(directory,"station_device.png"),ImageFormat.Png);}
+        }
+        File.WriteAllText(Path.Combine(directory,"ui_test.json"),json.Serialize(new{passed=true,tabs=tabs.TabPages.Count,temperature=sensorTemperature,
+            device_dialog=new{hosted=deviceWindow!=null,width=devicePanel.Width},viewport=viewport.Bounds.ToString(),
+            execution_device=new{options=new[]{"CPU","GPU"},selected=execDevice.SelectedIndex,note="GPU uses DirectML bundle in gpu-deps"},
+            scope="app-rendered UI bitmap, not desktop automation"}));}
+    void UiShot(string directory,string name,Control control){
+        using(var bitmap=new Bitmap(Math.Max(1,control.Width),Math.Max(1,control.Height))){
+            control.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
+            bitmap.Save(Path.Combine(directory,name),ImageFormat.Png);
+        }
+    }
+    int UiNonBlack(Bitmap bitmap){
+        int count=0;
+        var data=bitmap.LockBits(new Rectangle(0,0,bitmap.Width,bitmap.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
+        try{
+            byte[] buffer=new byte[data.Stride*data.Height];
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0,buffer,0,buffer.Length);
+            for(int i=0;i+2<buffer.Length;i+=3){
+                if(buffer[i]>20||buffer[i+1]>20||buffer[i+2]>20)count++;
+            }
+        }finally{bitmap.UnlockBits(data);}
+        return count;
+    }
+    int UiCount(System.Collections.IEnumerable items){int count=0;if(items!=null)foreach(var item in items)count++;return count;}
+    void UiWriteAnnotation(string folder,string image,List<object> points){
+        var data=new Dictionary<string,object>{{"image",image},{"kpt_shape",new object[]{33,3}},
+            {"points",points},{"source","autotest"}};
+        File.WriteAllText(Path.Combine(folder,"annotations",Path.GetFileNameWithoutExtension(image)+"_33.json"),
+            new JavaScriptSerializer().Serialize(data),new UTF8Encoding(false));
+    }
+    public bool RunUiAutoTest(string directory){
+        // Exercises menus-free UI behaviour plus renderer/annotation code paths
+        // that a screenshot cannot prove. No camera and no modal dialogs.
+        Directory.CreateDirectory(directory);
+        var checks=new List<Dictionary<string,object>>();
+        Action<string,Func<bool>,string> check=(name,test,detail)=>{
+            bool ok=false;string error="";
+            try{ok=test();}catch(Exception exception){error=exception.Message;}
+            checks.Add(new Dictionary<string,object>{{"name",name},{"ok",ok},
+                {"detail",error.Length>0?error:detail}});
+        };
+        Show();Application.DoEvents();PerformLayout();Refresh();Application.DoEvents();
+        check("tabs_two",()=>tabs.TabPages.Count>=2,"pages="+tabs.TabPages.Count);
+        check("connect_idle",()=>connect.Enabled&&!disconnect.Enabled,"");
+        check("execution_options",()=>execDevice.Items.Count==2,"");
+        check("perf_modes",()=>perfMode.Items.Count==3,"count="+perfMode.Items.Count);
+        check("body_model_options",()=>bodyModel.Items.Count==5&&bodyKeys.Count==5&&bodyKeys.Contains("yolo")&&bodyKeys.Contains("rtmw"),
+            "items="+bodyModel.Items.Count);
+        check("hand_model_options",()=>handModel.Items.Count==2&&handKeys.Count==2,"items="+handModel.Items.Count);
+        int fullIndex=bodyKeys.IndexOf("mp_full");
+        check("model_availability",()=>fullIndex>=0&&bodyReady[fullIndex],"mp_full_ready="+(fullIndex>=0&&bodyReady[fullIndex]));
+        string yoloArgs=BodyModelArgs("yolo");
+        check("model_args_mapping",()=>BodyModelArgs("rtmw").IndexOf("rtmw",StringComparison.OrdinalIgnoreCase)>=0
+            &&yoloArgs.IndexOf("yolo",StringComparison.OrdinalIgnoreCase)>=0&&yoloArgs.IndexOf("pose-model",StringComparison.OrdinalIgnoreCase)>=0,
+            "yolo="+yoloArgs);
+        check("display_slider_visible",()=>displayConf.Parent!=null
+            &&displayConf.Right<=displayConf.Parent.ClientSize.Width
+            &&displayConfLabel.Right<=displayConf.Parent.ClientSize.Width,
+            displayConf.Parent==null?"no parent":"right="+displayConf.Right+"/"+displayConf.Parent.ClientSize.Width);
+        ToggleDevicePanel();Application.DoEvents();
+        check("device_dialog_visible",()=>deviceWindow!=null&&deviceWindow.Visible,"");
+        check("device_dialog_hosted",()=>deviceWindow!=null&&deviceWindow.Controls.Contains(devicePanel),"");
+        if(deviceWindow!=null)UiShot(directory,"ui_auto_device.png",deviceWindow);
+        useChinese=false;UpdateConnectLabel();
+        check("english_connect_label",()=>connect.Text=="Local recognition","got "+connect.Text);
+        UiShot(directory,"ui_auto_english.png",this);
+        useChinese=true;UpdateConnectLabel();
+        check("chinese_connect_label",()=>connect.Text=="本机识别","got "+connect.Text);
+        rotateWhole=true;bool rotateOk=false;
+        using(var probe=new Bitmap(2,1)){
+            probe.SetPixel(0,0,Color.Red);probe.SetPixel(1,0,Color.Blue);
+            var flipped=ApplyPaneViews(probe);
+            rotateOk=flipped.GetPixel(0,0).B>200&&flipped.GetPixel(1,0).R>200;
+        }
+        rotateWhole=false;
+        check("rotate_180",()=>rotateOk,"");
+        mirrorWhole=true;bool mirrorOk=false;
+        using(var probe=new Bitmap(2,1)){
+            probe.SetPixel(0,0,Color.Red);probe.SetPixel(1,0,Color.Blue);
+            var flipped=ApplyPaneViews(probe);
+            mirrorOk=flipped.GetPixel(0,0).B>200;
+        }
+        mirrorWhole=false;
+        check("mirror_x",()=>mirrorOk,"");
+
+        var keypoints=new Dictionary<string,object>();
+        var pose=new List<object>();for(int i=0;i<33;i++)pose.Add(new object[]{0.2+i*0.01,0.3+i*0.005,0.0,0.9});
+        var ranges=new object[33];
+        keypoints["people"]=new object[]{new Dictionary<string,object>{{"id",1},{"pose33_model",pose},{"range33",ranges}}};
+        var hands=new List<object>();for(int i=0;i<21;i++)hands.Add(new object[]{0.5+i*0.002,0.4,0.0});
+        keypoints["hands21"]=new object[]{new Dictionary<string,object>{{"points",hands},{"part","left"}}};
+        bool drawOk=false;int drawnPixels=0;
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.LastError=null;
+            var composed=StationRenderer.Compose(frame,keypoints,true);
+            drawnPixels=UiNonBlack(frame);
+            drawOk=composed!=null&&composed.Width==640&&StationRenderer.LastError==null&&drawnPixels>50;
+            if(composed!=null&&composed!=frame)composed.Dispose();
+        }
+        check("renderer_draw",()=>drawOk,"pixels="+drawnPixels);
+        bool handDraw=false;int handPixels=0;
+        var handOnly=new Dictionary<string,object>();
+        var handPts=new List<object>();
+        for(int i=0;i<21;i++)handPts.Add(new object[]{0.35+i*0.012,0.45+i*0.004,0.0});
+        handOnly["hands21"]=new object[]{new Dictionary<string,object>{{"points",handPts},{"part","right"}}};
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.Compose(frame,handOnly,true);
+            handPixels=UiNonBlack(frame);
+            handDraw=handPixels>20;
+        }
+        check("renderer_hand_pixels",()=>handDraw,"pixels="+handPixels);
+        int faceOnPixels=0,faceOffPixels=0;
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.ShowFacePoints=true;StationRenderer.Compose(frame,keypoints,true);faceOnPixels=UiNonBlack(frame);
+        }
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.ShowFacePoints=false;StationRenderer.Compose(frame,keypoints,true);faceOffPixels=UiNonBlack(frame);
+        }
+        StationRenderer.ShowFacePoints=faceMode==2||(faceMode==1&&bodyIsRtmw);
+        check("renderer_face_gate",()=>faceOnPixels>faceOffPixels,"face="+faceOnPixels+" body_only="+faceOffPixels);
+        check("face_mode_range",()=>faceMode>=0&&faceMode<=2,"mode="+faceMode);
+        var workingArea=Screen.FromControl(this).WorkingArea;
+        check("window_fits_screen",()=>Right<=workingArea.Right+2&&Bottom<=workingArea.Bottom+2&&Width<=workingArea.Width,
+            "win="+Width+"x"+Height+" area="+workingArea.Width+"x"+workingArea.Height);
+        check("camera_hint_text",()=>CameraHint().Length>8,"");
+        check("right_pane_options",()=>rightPaneMode.Items.Count==2,"");
+        lastKeypoints=keypoints;
+        rightPaneMode.SelectedIndex=1;
+        RefreshSkeletonPane();
+        var paneImage=depthPicture.Image as Bitmap;
+        int panePixels=paneImage==null?0:UiNonBlack(paneImage);
+        check("right_pane_skeleton",()=>paneImage!=null&&panePixels>50,"pixels="+panePixels);
+        UiShot(directory,"ui_auto_skeleton.png",depthView);
+        rightPaneMode.SelectedIndex=0;
+        check("right_pane_restore",()=>rightPaneMode.SelectedIndex==0,"");
+        ShowDrawerTab(0);Application.DoEvents();
+        check("drawer_tabs",()=>jointTable.Visible&&!depthView.Visible&&!drawerLog.Visible&&drawerTab==0,"");
+        ShowDrawerTab(1);Application.DoEvents();
+        check("drawer_switch_pane",()=>depthView.Visible&&!jointTable.Visible&&rightPaneMode.SelectedIndex==0,"");
+        ShowDrawerTab(2);Application.DoEvents();
+        check("view_tab_skeleton",()=>depthView.Visible&&rightPaneMode.SelectedIndex==1,"");
+        ShowDrawerTab(3);Application.DoEvents();
+        check("view_tab_log",()=>drawerLog.Visible&&!depthView.Visible&&!jointTable.Visible,"");
+        ShowDrawerTab(0);Application.DoEvents();
+        check("side_panel_split",()=>split!=null&&!split.Panel2Collapsed&&split.Panel2.Controls.Contains(drawer),"");
+        SetDrawerOpen(false);Application.DoEvents();
+        check("side_panel_collapse",()=>split.Panel2Collapsed,"");
+        SetDrawerOpen(true);Application.DoEvents();
+        check("side_panel_restore",()=>!split.Panel2Collapsed,"");
+        RefreshJointTable(true);
+        int jointRows=jointTable.Items.Count;
+        check("joint_table_rows",()=>jointRows>=33,"rows="+jointRows);
+        check("joint_table_columns",()=>jointTable.Columns.Count==4,"cols="+jointTable.Columns.Count);
+        Application.DoEvents();
+        check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
+            "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);
+        // DrawToBitmap renders native ListViews oddly; the reliable check is the
+        // layout itself: the table must start below the hint row.
+        check("joint_table_below_hint",()=>jointTable.Top>=drawerHint.Bottom,
+            "tableTop="+jointTable.Top+" hintBottom="+drawerHint.Bottom);
+        if(jointTable.Items.Count>0){jointTable.Items[0].Selected=true;HighlightSelectedJoint();}
+        check("joint_highlight_no_throw",()=>lastJointRows.Count==jointRows,"");
+        string csvBefore=null;
+        try{
+            ExportJointCsv();
+            var files=Directory.GetFiles(Path.Combine(root,"outputs"),"joint_data_*.csv");
+            if(files.Length>0)csvBefore=files[files.Length-1];
+        }catch(Exception){}
+        check("joint_csv_export",()=>csvBefore!=null&&new FileInfo(csvBefore).Length>200,csvBefore==null?"none":csvBefore);
+        int deviceCount=0;bool deviceListSafe=true;
+        try{deviceCount=Ms01Devices().Count;}catch(Exception){deviceListSafe=false;}
+        check("device_list_safe",()=>deviceListSafe,"found="+deviceCount);
+        int physicalWidth=0;
+        try{
+            using(var searcher=new System.Management.ManagementObjectSearcher("SELECT CurrentHorizontalResolution FROM Win32_VideoController"))
+                foreach(System.Management.ManagementBaseObject item in searcher.Get()){
+                    int value;
+                    if(item["CurrentHorizontalResolution"]!=null&&int.TryParse(Convert.ToString(item["CurrentHorizontalResolution"]),out value))
+                        physicalWidth=Math.Max(physicalWidth,value);
+                }
+        }catch(Exception){}
+        // A DPI-unaware process sees a shrunk virtual screen; equality with the
+        // real panel width is the proof the manifest took effect.
+        check("dpi_aware_screen",()=>physicalWidth==0||Screen.PrimaryScreen.Bounds.Width>=physicalWidth,
+            "screen="+Screen.PrimaryScreen.Bounds.Width+" panel="+physicalWidth);
+        UiShot(directory,"ui_auto_drawer.png",this);
+        check("rail_pages",()=>tabs.TabPages.Count==4&&railButtons!=null&&railButtons.Length==4,
+            "pages="+tabs.TabPages.Count);
+        ClipTabStrip();
+        check("tab_strip_clipped",()=>tabs.Region!=null&&tabs.DisplayRectangle.Top>0,
+            "stripTop="+tabs.DisplayRectangle.Top+" region="+(tabs.Region!=null));
+        int savedTab=tabs.SelectedIndex;
+        tabs.SelectedIndex=1;Application.DoEvents();
+        RefreshDevicePage(true);
+        check("device_page",()=>deviceStatus.Text.Contains("程序目录")&&deviceStatus.Text.Contains("相机枚举"),
+            "len="+deviceStatus.Text.Length);
+        UiShot(directory,"ui_auto_device_page.png",this);
+        tabs.SelectedIndex=savedTab;Application.DoEvents();
+        bool mapOk=false;
+        using(var probe=new Bitmap(640,480)){
+            picture.Image=probe;
+            PointF norm;
+            if(picture.TryImagePoint(new Point(picture.ClientSize.Width/2,picture.ClientSize.Height/2),out norm))
+                mapOk=Math.Abs(norm.X-.5f)<.03f&&Math.Abs(norm.Y-.5f)<.03f;
+            picture.Image=null;
+        }
+        check("depth_probe_mapping",()=>mapOk,"");
+        string savedDir=legacyDir;double savedScale=depthScaleM;
+        string rawDir=Path.Combine(directory,"depth_raw");
+        Directory.CreateDirectory(rawDir);
+        var rawBytes=new byte[640*480*2];
+        for(int i=0;i<640*480;i++){rawBytes[i*2]=(byte)(1000&0xFF);rawBytes[i*2+1]=(byte)(1000>>8);}
+        File.WriteAllBytes(Path.Combine(rawDir,"latest_depth16.raw"),rawBytes);
+        legacyDir=rawDir;calibKnown.Value=1.00m;depthScaleM=0;
+        ApplyCalibration();
+        double calibrated=depthScaleM;
+        check("calibration_math",()=>Math.Abs(calibrated-0.001)<1e-9,"scale="+calibrated.ToString("0.0000000"));
+        tabs.SelectedIndex=2;Application.DoEvents();
+        UiShot(directory,"ui_auto_calib_page.png",this);
+        tabs.SelectedIndex=savedTab;Application.DoEvents();
+        legacyDir=savedDir;depthScaleM=savedScale;
+        try{
+            string cfgPath=Path.Combine(root,"config","depth_scale.txt");
+            if(savedScale>0)File.WriteAllText(cfgPath,savedScale.ToString("0.0000000"));
+            else if(File.Exists(cfgPath))File.Delete(cfgPath);
+        }catch(Exception){}
+        bool malformedOk=false;
+        var bad=new Dictionary<string,object>{{"people",new object[]{
+            new Dictionary<string,object>{{"pose33_model",new object[]{new object[]{0.1,0.2}}}}}}};
+        using(var frame=new Bitmap(64,48)){
+            try{StationRenderer.Compose(frame,bad,true);malformedOk=true;}catch(Exception){malformedOk=false;}
+        }
+        check("renderer_malformed_survives",()=>malformedOk,"");
+
+        string ann=Path.Combine(directory,"annotation_core");
+        Directory.CreateDirectory(Path.Combine(ann,"annotations"));
+        using(var image=new Bitmap(640,480)){
+            image.Save(Path.Combine(ann,"one.png"));
+            image.Save(Path.Combine(ann,"two.png"));
+        }
+        var points=new List<object>();for(int i=0;i<33;i++)points.Add(new object[]{0.2+i*0.02,0.3+i*0.01,2});
+        UiWriteAnnotation(ann,"one.png",points);
+        UiWriteAnnotation(ann,"two.png",points);
+        File.WriteAllText(Path.Combine(ann,"annotations","broken.json"),"{ not json",new UTF8Encoding(false));
+        var exported=AnnotationForm.ExportCore(ann);
+        check("annotation_export_count",()=>Convert.ToInt32(exported["count"])==2,"");
+        check("annotation_export_skipped",()=>Convert.ToInt32(exported["skipped"])==1,"");
+        check("annotation_export_yaml",()=>exported["output"]!=null&&File.Exists(Path.Combine(Convert.ToString(exported["output"]),"data.yaml")),"");
+        check("annotation_export_labels",()=>{
+            string output=Convert.ToString(exported["output"]);
+            return output!=null&&Directory.GetFiles(Path.Combine(output,"labels"),"*.txt",SearchOption.AllDirectories).Length==2;
+        },"");
+        var store=new AnnotationStore(ann,root);
+        string dbError;
+        int dbInitial=store.Init(out dbError);
+        var dbPoints=new List<object[]>();
+        for(int i=0;i<33;i++)dbPoints.Add(new object[]{0.2+i*0.02,0.3+i*0.01,2});
+        int dbCount=store.Save("one.png",33,dbPoints,"autotest",out dbError);
+        store.Save("two.png",33,dbPoints,"autotest",out dbError);
+        dbPoints[0]=new object[]{0.55,0.66,2};
+        dbCount=store.Save("one.png",33,dbPoints,"autotest",out dbError);
+        var dbRecords=store.Load(out dbError);
+        check("annotation_db_init",()=>dbInitial>=0,"error="+dbError);
+        check("annotation_db_count",()=>dbRecords!=null&&dbRecords.Count==2,"count="+(dbRecords==null?0:dbRecords.Count));
+        check("annotation_db_updated",()=>{
+            if(dbRecords==null)return false;
+            foreach(var record in dbRecords){
+                if(Convert.ToString(record["image"])!="one.png")continue;
+                var values=record["points"] as System.Collections.IEnumerable;
+                if(values==null)return false;
+                foreach(var point in values){
+                    var parts=point as System.Collections.IEnumerable;
+                    if(parts==null)return false;
+                    var list=new List<double>();foreach(var v in parts)list.Add(Convert.ToDouble(v));
+                    return list.Count>=2&&Math.Abs(list[0]-0.55)<0.001&&Math.Abs(list[1]-0.66)<0.001;
+                }
+            }
+            return false;
+        },"");
+        var dbExported=AnnotationForm.ExportCore(ann,dbRecords);
+        check("annotation_export_from_db",()=>Convert.ToInt32(dbExported["count"])==2,"");
+        string importedFolder=Path.Combine(directory,"annotation_import");
+        Directory.CreateDirectory(importedFolder);
+        string sourceImage=Path.Combine(directory,"import_source.png");
+        using(var image=new Bitmap(320,240))image.Save(sourceImage);
+        int imported=AnnotationForm.ImportImages(importedFolder,new string[]{sourceImage});
+        check("annotation_import_copy",()=>imported==1&&File.Exists(Path.Combine(importedFolder,"images","import_source.png")),
+            "imported="+imported);
+        var importStore=new AnnotationStore(importedFolder,root);
+        string importError;int importInitial=importStore.Init(out importError);
+        var importPoints=new List<object[]>();
+        for(int i=0;i<33;i++)importPoints.Add(new object[]{0.2+i*0.01,0.3+i*0.01,2});
+        importStore.Save("images/import_source.png",33,importPoints,"autotest",out importError);
+        var importRecords=importStore.Load(out importError);
+        var importExported=AnnotationForm.ExportCore(importedFolder,importRecords);
+        check("annotation_nested_image_export",()=>importInitial>=0&&importRecords!=null
+            &&Convert.ToInt32(importExported["count"])==1,"count="+Convert.ToInt32(importExported["count"]));
+        string editorFolder=Path.Combine(directory,"annotation_editor");
+        Directory.CreateDirectory(editorFolder);
+        File.Copy(sourceImage,Path.Combine(editorFolder,"e1.png"),true);
+        bool editorOk=false;string editorDetail="";
+        using(var editor=new AnnotationForm(root))editorOk=editor.RunEditorSelfTest(editorFolder,out editorDetail);
+        check("annotation_form_editor",()=>editorOk,editorDetail);
+        string multi=Path.Combine(directory,"annotation_multi");
+        Directory.CreateDirectory(multi);
+        using(var image=new Bitmap(640,480)){
+            image.Save(Path.Combine(multi,"m1.png"));
+            image.Save(Path.Combine(multi,"m2.png"));
+            image.Save(Path.Combine(multi,"m3.png"));
+        }
+        var multiStore=new AnnotationStore(multi,root);
+        string multiError;multiStore.Init(out multiError);
+        var onePoints=new List<object[]>();
+        for(int i=0;i<33;i++)onePoints.Add(new object[]{0.2+i*0.01,0.3+i*0.01,2});
+        var twoRows=new List<Dictionary<string,object>>();
+        for(int instance=0;instance<2;instance++){
+            var instancePoints=new List<object[]>();
+            for(int i=0;i<33;i++)instancePoints.Add(new object[]{0.2+i*0.01+instance*0.02,0.3+i*0.01,2});
+            twoRows.Add(new Dictionary<string,object>{{"kpt",33},{"instance",instance},{"points",instancePoints},{"source","autotest"}});
+        }
+        multiStore.ReplaceImage("m1.png",twoRows,out multiError);
+        var singleRows=new List<Dictionary<string,object>>{new Dictionary<string,object>{{"kpt",33},{"instance",0},{"points",onePoints},{"source","autotest"}}};
+        multiStore.ReplaceImage("m2.png",singleRows,out multiError);
+        multiStore.ReplaceImage("m3.png",singleRows,out multiError);
+        var multiLoaded=multiStore.LoadImage("m1.png",out multiError);
+        var multiAll=multiStore.LoadAll(out multiError);
+        check("annotation_multi_instances",()=>multiLoaded!=null&&multiLoaded.Count==2,"count="+(multiLoaded==null?0:multiLoaded.Count));
+        var yoloMulti=AnnotationForm.ExportCore(multi,multiAll,"yolo",0.66);
+        string yoloOut=Convert.ToString(yoloMulti["output"]);
+        int lineCount=0,trainImages=0,valImages=0;
+        if(yoloOut!=null){
+            if(Directory.Exists(Path.Combine(yoloOut,"labels")))
+                foreach(var file in Directory.GetFiles(Path.Combine(yoloOut,"labels"),"*.txt",SearchOption.AllDirectories))
+                    lineCount+=File.ReadAllLines(file).Length;
+            if(Directory.Exists(Path.Combine(yoloOut,"images","train")))trainImages=Directory.GetFiles(Path.Combine(yoloOut,"images","train")).Length;
+            if(Directory.Exists(Path.Combine(yoloOut,"images","val")))valImages=Directory.GetFiles(Path.Combine(yoloOut,"images","val")).Length;
+        }
+        check("annotation_yolo_multi",()=>Convert.ToInt32(yoloMulti["count"])==4&&lineCount==4,"lines="+lineCount+" count="+Convert.ToInt32(yoloMulti["count"]));
+        check("annotation_split_ratio",()=>trainImages==2&&valImages==1,"train="+trainImages+" val="+valImages);
+        var cocoMulti=AnnotationForm.ExportCore(multi,multiAll,"coco",0.8);
+        string cocoOut=Convert.ToString(cocoMulti["output"]);
+        int cocoImages=0,cocoAnns=0;bool cocoPixels=false;
+        if(cocoOut!=null&&File.Exists(Path.Combine(cocoOut,"annotations.json"))){
+            var coco=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(cocoOut,"annotations.json")));
+            cocoImages=UiCount(coco["images"] as System.Collections.IEnumerable);
+            var annotations=coco["annotations"] as System.Collections.IEnumerable;
+            cocoAnns=UiCount(annotations);
+            if(annotations!=null)foreach(var item in annotations){
+                var annotation=item as Dictionary<string,object>;
+                var cocoKeypoints=annotation["keypoints"] as System.Collections.IEnumerable;
+                foreach(var kpValue in cocoKeypoints){cocoPixels=Convert.ToDouble(kpValue)>1.0;break;}
+                break;
+            }
+        }
+        check("annotation_coco",()=>cocoImages==3&&cocoAnns==4&&cocoPixels,"images="+cocoImages+" anns="+cocoAnns+" px="+cocoPixels);
+        var lsMulti=AnnotationForm.ExportCore(multi,multiAll,"labelstudio",0.8);
+        string lsOut=Convert.ToString(lsMulti["output"]);
+        int lsTasks=0,lsResults=0;
+        if(lsOut!=null&&File.Exists(Path.Combine(lsOut,"tasks.json"))){
+            var tasks=json.Deserialize<List<object>>(File.ReadAllText(Path.Combine(lsOut,"tasks.json")));
+            lsTasks=tasks.Count;
+            if(tasks.Count>0){
+                var first=tasks[0] as Dictionary<string,object>;
+                var annotations=first["annotations"] as System.Collections.IEnumerable;
+                if(annotations!=null)foreach(var item in annotations){
+                    var annotation=item as Dictionary<string,object>;
+                    lsResults=UiCount(annotation["result"] as System.Collections.IEnumerable);
+                    break;
+                }
+            }
+        }
+        check("annotation_labelstudio",()=>lsTasks==3&&lsResults==66,"tasks="+lsTasks+" results="+lsResults);
+        var vocMulti=AnnotationForm.ExportCore(multi,multiAll,"voc",0.8);
+        string vocOut=Convert.ToString(vocMulti["output"]);
+        int vocFiles=0,vocObjects=0;
+        if(vocOut!=null&&Directory.Exists(Path.Combine(vocOut,"Annotations"))){
+            var files=Directory.GetFiles(Path.Combine(vocOut,"Annotations"),"*.xml");
+            vocFiles=files.Length;
+            foreach(var file in files){
+                string text=File.ReadAllText(file);int at=0;
+                while((at=text.IndexOf("<object>",at))>=0){vocObjects++;at+=8;}
+            }
+        }
+        check("annotation_voc",()=>vocFiles==3&&vocObjects==4,"files="+vocFiles+" objects="+vocObjects);
+        var prefillData=new Dictionary<string,object>();
+        var prefillPose=new List<object>();
+        for(int i=0;i<33;i++)prefillPose.Add(new object[]{0.3,0.4,0.0,i<20?0.9:0.1});
+        prefillData["people"]=new object[]{new Dictionary<string,object>{{"pose33_model",prefillPose}}};
+        var prefillHand=new List<object>();for(int i=0;i<21;i++)prefillHand.Add(new object[]{0.5,0.5,0.0});
+        prefillData["hands21"]=new object[]{new Dictionary<string,object>{{"points",prefillHand}}};
+        var bodyPoints=AnnotationForm.PointsFromKeypoints(prefillData,0);
+        var handPoints=AnnotationForm.PointsFromKeypoints(prefillData,1);
+        check("prefill_body_points",()=>bodyPoints.Count==33&&bodyPoints.FindAll(p=>p.X<0).Count==13,"");
+        check("prefill_hand_points",()=>handPoints.Count==21,"");
+
+        ShowLogWindow();Application.DoEvents();
+        string logState=logWindow==null?"null":"visible="+logWindow.Visible+",handle="+logWindow.IsHandleCreated+
+            ",owner="+(logWindow.Owner==null?"none":"set")+",parentVisible="+logWindow.Owner.Visible;
+        check("log_window",()=>logWindow!=null&&logWindow.Visible,logState);
+        if(logWindow!=null)logWindow.Hide();
+        check("diagnostics_text",()=>DiagnosticsText().Contains("泰合"),"");
+
+        bool passed=checks.TrueForAll(item=>Convert.ToBoolean(item["ok"]));
+        File.WriteAllText(Path.Combine(directory,"ui_autotest.json"),
+            json.Serialize(new Dictionary<string,object>{{"passed",passed},{"checks",checks},
+                {"execution_device",execDevice.Text},{"temperature",sensorTemperature},
+                {"scope","programmatic WinForms exercise; no camera, no modal dialogs"}}),
+            new UTF8Encoding(false));
+        if(deviceWindow!=null)deviceWindow.Hide();
+        return passed;
+    }
+    public void BeginLiveCapture(string directory,int seconds){
+        // Deterministic acceptance shot: the app renders itself while the real
+        // camera pipeline runs, so window occlusion cannot spoil the evidence.
+        Directory.CreateDirectory(directory);
+        Shown+=(s,e)=>{
+            StartLegacy();
+            var timer=new System.Windows.Forms.Timer{Interval=Math.Max(6,seconds)*1000};
+            timer.Tick+=(a,b)=>{
+                timer.Stop();
+                try{
+                    using(var bitmap=new Bitmap(Width,Height)){
+                        DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));
+                        bitmap.Save(Path.Combine(directory,"station_live.png"),ImageFormat.Png);
+                    }
+                    File.WriteAllText(Path.Combine(directory,"live_ui.json"),json.Serialize(new{
+                        processed=lastProcessed,people=legacyPeople,body=legacyBody,hands=legacyHands,fingers=legacyFingers,
+                        state=state.Text,device=device.Text,hudLeft=hudLeft.Text,
+                        capture_restarts=lastCaptureRestarts,telemetry=telemetry.Text,
+                        keypoint_age_ms=Math.Round(keypointAgeMs),inference_ms=Math.Round(lastInferenceMs),
+                        log_tail=logs.Text.Substring(Math.Max(0,logs.TextLength-1500))}),new UTF8Encoding(false));
+                }catch(Exception error){UiLog("实时截图失败："+error.Message);}
+                Close();
+            };
+            timer.Start();
+        };
+    }
+    public void BeginLegacySmoke(int seconds){
+        Shown+=(s,e)=>{StartLegacy();var timer=new System.Windows.Forms.Timer{Interval=Math.Max(3,seconds)*1000};
+            timer.Tick+=(a,b)=>{timer.Stop();Close();};timer.Start();};
+    }
+    public void BeginPipelineTest(string directory,string frame){
+        testFrame=frame;var started=DateTime.UtcNow;var timer=new System.Windows.Forms.Timer {Interval=100};
+        Shown+=(s,e)=>{File.SetLastWriteTimeUtc(frame,DateTime.UtcNow);timer.Start();StartWorker();};
+        timer.Tick+=async(s,e)=>{File.SetLastWriteTimeUtc(frame,DateTime.UtcNow);bool passed=picture.Image!=null&&lastVersion>0&&state.Text.Contains("USB");if(passed||(DateTime.UtcNow-started).TotalSeconds>20){
+            timer.Stop();Directory.CreateDirectory(directory);Refresh();using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(Path.Combine(directory,"pipeline_ui.png"),ImageFormat.Png);}
+            File.WriteAllText(Path.Combine(directory,"pipeline_ui_test.json"),json.Serialize(new{passed=passed,version=lastVersion,state=state.Text,logs=logs.Text}));await StopWorker();Close();
+        }};
+    }
+}
