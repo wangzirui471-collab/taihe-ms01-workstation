@@ -71,7 +71,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\source\thview_station\
 - 编码在独立线程，实时链路只多一次数组拷贝；磁盘跟不上时丢帧并记 `dropped`，不拖慢画面。
 - 上限：单次 600 秒 / 单会话 4 GB，自动停止并写 `stop_reason`。程序不自动删除旧会话。
 - 会话自检：`files\app\StationUI.exe --replay-check <会话目录>` 写 `replay_check.json`；Python 侧另有 `app\thview_station\replay_check.py <会话目录>`。
-- 本轮实测：界面自检 74 项（含 8 项回放断言）全通过；录制单测 10 项通过；真实推理链路录出的会话被 Python 与 C# 双向读通，含 zlib 深度与 JPEG IR。未验：连续有人场景下的长时录制稳定性、真实码率下的体积与上限到达时间。
+- 本轮实测：界面自检 75 项（含 9 项回放断言）全通过；录制单测 10 项通过；真实推理链路录出的会话被 Python 与 C# 双向读通，含 zlib 深度与 JPEG IR。未验：连续有人场景下的长时录制稳定性、真实码率下的体积与上限到达时间。
 
 ## 程序内人工标注与数据库
 

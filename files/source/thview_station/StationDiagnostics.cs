@@ -456,6 +456,16 @@ public partial class StationForm {
         check("replay_render",()=>renderOk,"pixels="+replayPixels);
         SeekReplay(1);
         check("replay_seek_step",()=>replayIndex==1,"index="+replayIndex);
+        // 时间轴拖动已经测过，但"按下播放会不会自己往前走"是另一条路径（定时器 + 时钟）。
+        SeekReplay(0);
+        ReplayPlay();
+        bool timerRunning=replayTimer!=null&&replayTimer.Enabled;
+        System.Threading.Thread.Sleep(160);
+        ReplayTick();
+        bool advanced=replayIndex>0;
+        ReplayPause();
+        check("replay_playback_advances",()=>timerRunning&&advanced&&!replayPlaying,
+            "timer="+timerRunning+" index="+replayIndex);
         int savedReplayTab=tabs.SelectedIndex;
         tabs.SelectedIndex=ReplayTab;Application.DoEvents();
         UiShot(directory,"ui_auto_replay.png",this);
