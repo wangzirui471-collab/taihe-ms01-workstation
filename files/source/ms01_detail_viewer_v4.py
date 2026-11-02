@@ -41,6 +41,7 @@ from body_stability import BodyStability
 from person_features import deduplicate_poses
 from pose_ranges import body_ranges,torso_range,tracking_detection,renderable_pose,draw_ranges
 from depth_fusion import annotate_points,sample_depth
+from session_recorder import SessionRecorder, control_wanted
 import partial_body
 
 OUT = ROOT.parent / 'outputs/hand_face_viewer'
@@ -654,6 +655,15 @@ def main():
     parser.add_argument('--max-people', type=int, choices=range(1, 9), default=4)
     parser.add_argument('--hand-backend',choices=('mediapipe','rtmpose'),default='mediapipe')
     parser.add_argument('--stop-file',type=Path,default=None,help='Exit cleanly when this file appears')
+    parser.add_argument('--record-control',type=Path,default=None,
+                        help='File holding the wanted recording state (on/off); defaults to <output>/record_control.txt')
+    parser.add_argument('--record-dir',type=Path,default=None,
+                        help='Folder that receives one sub-folder per recording session; defaults beside outputs')
+    parser.add_argument('--record-max-seconds',type=float,default=600.0,
+                        help='Stop a recording automatically after this many seconds')
+    parser.add_argument('--record-max-gb',type=float,default=4.0,
+                        help='Stop a recording when its folder reaches this size')
+    parser.add_argument('--no-record',action='store_true',help='Ignore the recording control file entirely')
     parser.add_argument('--depth-preview',action='store_true',help='Also publish latest_depth.png (colour-mapped SDK depth)')
     parser.add_argument('--raw-preview',action='store_true',help='Publish the plain IR frame; the workstation page draws skeleton and labels itself')
     parser.add_argument('--no-fallback',action='store_true',help='Disable the YOLO body fallback (source of chair false positives at rest)')
@@ -708,6 +718,14 @@ def main():
     if args.pose_landmarker!='full' and not (Path(__file__).resolve().parent/f'pose_landmarker_{args.pose_landmarker}.task').is_file():
         parser.error(f'pose_landmarker_{args.pose_landmarker}.task is missing from the package')
     if args.output_dir:OUT=args.output_dir.resolve()
+    if not np.isfinite(args.record_max_seconds) or args.record_max_seconds<=0:
+        parser.error('--record-max-seconds must be positive')
+    if not np.isfinite(args.record_max_gb) or args.record_max_gb<=0:
+        parser.error('--record-max-gb must be positive')
+    record_control = None if args.no_record else (args.record_control or OUT/'record_control.txt')
+    # Sessions live beside outputs, not inside the per-run output folder: a
+    # replay must survive the next "本机识别" run.
+    record_dir = (args.record_dir.resolve() if args.record_dir else OUT.parent/'sessions')
     classic = not args.detail_panels
     provider = os.environ.get('MS01_EXECUTION_PROVIDER', '').lower()
     if provider in ('cuda', 'directml', 'auto') and not args.image:
@@ -769,6 +787,52 @@ def main():
                  pose_landmarker=args.pose_landmarker, pose_conf=args.pose_conf,
                  pose_tracking=args.pose_tracking, hand_conf=args.hand_conf,
                  duplicate_iou=args.duplicate_iou, hand_every=args.hand_every)
+    recorder = None
+    if record_control is not None:
+        recorder = SessionRecorder(record_dir, source=source_name,
+            max_seconds=args.record_max_seconds, max_bytes=int(args.record_max_gb*1024**3),
+            meta=dict(pose_backend=args.pose_backend, pose_landmarker=args.pose_landmarker,
+                      hand_backend=args.hand_backend, pose_model=(args.pose_model.name if args.pose_model else None),
+                      depth_scale_m=args.depth_scale_m,
+                      depth_scale_verified=bool(args.depth_scale_verified),
+                      rotation=rotation, execution_provider=os.environ.get('MS01_EXECUTION_PROVIDER')))
+    record_polled = 0.
+    record_written = None
+    def desired_recording():
+        # The control file carries the wanted state, not a one-shot event: the
+        # workstation writes "on" once, so a viewer restart (camera re-plug)
+        # resumes the take the operator asked for instead of silently dropping it.
+        if record_control is None:
+            return False
+        try:
+            return control_wanted(record_control.read_text(encoding='utf-8'))
+        except OSError:
+            return False
+    def apply_recording():
+        """Follow the control file. Runs at most 4x/second; never raises."""
+        nonlocal record_polled, record_written
+        record_polled = time.monotonic()
+        if recorder is None:
+            return
+        try:
+            want = desired_recording()
+            if want and recorder.state != 'recording':
+                target = recorder.start()
+                print('RECORD_START '+str(target), flush=True)
+            elif not want and recorder.state == 'recording':
+                target = recorder.stop('operator')
+                print('RECORD_STOP '+str(target)+f' frames={recorder.frames} bytes={recorder.bytes}', flush=True)
+            summary = recorder.summary(include_path=True)
+            stats['recording'] = recorder.summary()
+            stamp = (summary['state'], summary['frames'], summary['seconds'], summary.get('stop_reason'))
+            if stamp != record_written:
+                record_written = stamp
+                publish_json(OUT/'recording.json', summary)
+        except Exception as error:            # noqa: BLE001 - 录制不能影响实时画面
+            print('RECORD_ERROR '+str(error), flush=True)
+            stats['recording'] = dict(state='error', error=str(error))
+    if recorder is not None:
+        print(f'RECORD_READY control={record_control} dir={record_dir}', flush=True)
     try:
         if args.native_capture:
             if os.name != 'nt' or args.capture or args.shared_frame:
@@ -950,6 +1014,8 @@ def main():
             if stop_request.exists():
                 stop_request.unlink(missing_ok=True)
                 break
+            if recorder is not None and time.monotonic()-record_polled >= .25:
+                apply_recording()
             if args.seconds and time.monotonic()-started > args.seconds:
                 break
             if child is not None and capture_stop is not None:
@@ -1223,6 +1289,12 @@ def main():
                                                                depth_raw=('latest_depth16.raw' if sdk_depth is not None else None),
                                                                depth_shape=([int(sdk_depth.shape[0]),int(sdk_depth.shape[1])] if sdk_depth is not None else None),
                                                                saved_at=datetime.now().isoformat(timespec='milliseconds')))
+                    # Recording happens here, on the same tuple the page draws:
+                    # the IR, the depth of that packet and the keypoints inferred
+                    # from it. Hooking any earlier would let a replay pair a
+                    # skeleton with a neighbour frame's depth.
+                    if recorder is not None and recorder.state=='recording':
+                        recorder.write(sequence, rgb[:,:,0], sdk_depth, keypoints, people=len(people))
                     last_preview_save = now_save
                 if args.image or now_save-last_save >= 1:
                     write_json(OUT/'live_stats.json', stats)
@@ -1328,6 +1400,14 @@ def main():
         stats['error'] = str(exc)
         raise
     finally:
+        if recorder is not None:
+            # Close the take before anything else: a half-written tail would be
+            # dropped by the reader anyway, but the manifest must say "finished".
+            try:
+                recorder.close()
+                publish_json(OUT/'recording.json', recorder.summary(include_path=True))
+            except Exception as error:
+                print('RECORD_CLOSE_FAILED '+str(error), flush=True)
         if inference_runner:inference_runner.close()
         if engine:
             engine.close()

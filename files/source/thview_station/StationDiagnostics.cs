@@ -208,13 +208,13 @@ public partial class StationForm {
         check("dpi_aware_screen",()=>physicalWidth==0||Screen.PrimaryScreen.Bounds.Width>=physicalWidth,
             "screen="+Screen.PrimaryScreen.Bounds.Width+" panel="+physicalWidth);
         UiShot(directory,"ui_auto_drawer.png",this);
-        check("rail_pages",()=>tabs.TabPages.Count==4&&railButtons!=null&&railButtons.Length==4,
+        check("rail_pages",()=>tabs.TabPages.Count==5&&railButtons!=null&&railButtons.Length==5,
             "pages="+tabs.TabPages.Count);
         ClipTabStrip();
         check("tab_strip_clipped",()=>tabs.Region!=null&&tabs.DisplayRectangle.Top>0,
             "stripTop="+tabs.DisplayRectangle.Top+" region="+(tabs.Region!=null));
         int savedTab=tabs.SelectedIndex;
-        tabs.SelectedIndex=1;Application.DoEvents();
+        tabs.SelectedIndex=DeviceTab;Application.DoEvents();
         RefreshDevicePage(true);
         check("device_page",()=>deviceStatus.Text.Contains("程序目录")&&deviceStatus.Text.Contains("相机枚举"),
             "len="+deviceStatus.Text.Length);
@@ -239,7 +239,7 @@ public partial class StationForm {
         ApplyCalibration();
         double calibrated=depthScaleM;
         check("calibration_math",()=>Math.Abs(calibrated-0.001)<1e-9,"scale="+calibrated.ToString("0.0000000"));
-        tabs.SelectedIndex=2;Application.DoEvents();
+        tabs.SelectedIndex=CalibTab;Application.DoEvents();
         UiShot(directory,"ui_auto_calib_page.png",this);
         tabs.SelectedIndex=savedTab;Application.DoEvents();
         legacyDir=savedDir;depthScaleM=savedScale;
@@ -423,6 +423,46 @@ public partial class StationForm {
         check("log_window",()=>logWindow!=null&&logWindow.Visible,logState);
         if(logWindow!=null)logWindow.Hide();
         check("diagnostics_text",()=>DiagnosticsText().Contains("泰合"),"");
+
+        // 回放：C# 造一个会话再读回来。写入格式必须和 Python 的 session_recorder.py
+        // 一致（zlib 深度、JPEG IR、jsonl 索引），这条路径读不通就等于回放页不存在。
+        string savedReplayRoot=replayRoot;
+        replayRoot=Path.Combine(directory,"replay_sessions");
+        string fixture=ReplayFixture.Write(replayRoot,"session_fixture",3,keypoints);
+        int fixtureFrames=0,seeked=-1;bool imageOk=false,depthOk=false,pointsOk=false,renderOk=false;
+        int replayPixels=0;
+        using(var session=ReplaySession.Open(fixture)){
+            fixtureFrames=session.Count;
+            using(var frame=session.Frame(1)){
+                imageOk=frame!=null&&frame.Image!=null&&frame.Image.Width==640&&frame.Image.Height==480;
+                depthOk=frame!=null&&frame.Depth!=null&&frame.Depth.Length==640*480&&frame.Depth[100*640+200]==1001;
+                pointsOk=frame!=null&&frame.Keypoints!=null&&Convert.ToInt32(frame.Keypoints["sequence"])==2;
+            }
+            seeked=session.IndexAtTime(150);
+        }
+        check("replay_session_read",()=>fixtureFrames==3,"frames="+fixtureFrames);
+        check("replay_frame_decode",()=>imageOk,"");
+        check("replay_depth_units",()=>depthOk,"");
+        check("replay_keypoints_paired",()=>pointsOk,"");
+        check("replay_seek_binary",()=>seeked==1,"index="+seeked);
+        RefreshReplaySessions(true);
+        int listedSessions=sessionList.Items.Count;
+        check("replay_session_listed",()=>listedSessions>=1,"rows="+listedSessions);
+        OpenReplaySession(fixture);
+        Application.DoEvents();
+        var replayImage=replayPicture.Image as Bitmap;
+        replayPixels=replayImage==null?0:UiNonBlack(replayImage);
+        renderOk=replayIndex==0&&replayImage!=null&&replayPixels>50;
+        check("replay_render",()=>renderOk,"pixels="+replayPixels);
+        SeekReplay(1);
+        check("replay_seek_step",()=>replayIndex==1,"index="+replayIndex);
+        int savedReplayTab=tabs.SelectedIndex;
+        tabs.SelectedIndex=ReplayTab;Application.DoEvents();
+        UiShot(directory,"ui_auto_replay.png",this);
+        tabs.SelectedIndex=savedReplayTab;Application.DoEvents();
+        if(replay!=null){replay.Dispose();replay=null;}
+        replayIndex=-1;
+        replayRoot=savedReplayRoot;
 
         bool passed=checks.TrueForAll(item=>Convert.ToBoolean(item["ok"]));
         File.WriteAllText(Path.Combine(directory,"ui_autotest.json"),

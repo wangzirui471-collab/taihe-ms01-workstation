@@ -1,9 +1,12 @@
 // 泰合 Taihe · TH-MS01 红外感知台：StationProgram 模块（规范 V2.0：文件头 + 说明"为什么"）。
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Drawing;
 using System.Diagnostics;
+using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 static class TextBoxCompat {public static void PlaceholderCompat(this TextBox box,string text){box.Text="";box.AccessibleDescription=text;}}
@@ -16,6 +19,42 @@ static class Program {
             File.AppendAllText(Path.Combine(folder,"ui_crash.log"),
                 DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+" ["+source+"] "+error+Environment.NewLine+Environment.NewLine);
         }catch(Exception){}
+    }
+    /// <summary>不启动界面，验证一个会话能否回放；结论写进该会话目录的 replay_check.json。</summary>
+    static int ReplayCheck(string directory){
+        var report=new Dictionary<string,object>();
+        bool ok=false;
+        try{
+            using(var session=ReplaySession.Open(directory)){
+                report["session"]=session.Name;
+                report["frames"]=session.Count;
+                report["duration_ms"]=Math.Round(session.DurationMs);
+                report["image_size"]=new object[]{session.Width,session.Height};
+                report["depth_scale_m"]=session.DepthScaleM;
+                report["truncated"]=session.Truncated;
+                if(session.Count>0){
+                    var frame=session.Frame(0);
+                    if(frame==null)throw new InvalidDataException("第 1 帧读不出来");
+                    using(frame){
+                        bool image=frame.Image!=null&&frame.Image.Width==session.Width;
+                        bool depth=frame.Depth!=null&&frame.Depth.Length==session.Width*session.Height;
+                        report["image_decoded"]=image;
+                        report["depth_decoded"]=depth;
+                        report["keypoints"]=frame.Keypoints==null?0:1;
+                        if(depth)report["depth_center"]=Convert.ToInt32(frame.Depth[(session.Height/2)*session.Width+session.Width/2]);
+                        ok=image;
+                    }
+                }
+            }
+        }catch(Exception error){
+            report["error"]=error.GetType().Name+": "+error.Message;
+        }
+        report["ok"]=ok;
+        try{
+            File.WriteAllText(Path.Combine(directory,"replay_check.json"),
+                new JavaScriptSerializer().Serialize(report),new UTF8Encoding(false));
+        }catch(Exception){}
+        return ok?0:1;
     }
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
@@ -49,6 +88,9 @@ static class Program {
                 return 0;
             }
             string source=Environment.GetEnvironmentVariable("MS01_SOURCE_ROOT")??Path.Combine(root,"source");
+            // 现场排障用：不开界面，只验证一个会话能不能播，并把结论写进会话目录。
+            int replay=Array.IndexOf(args,"--replay-check");
+            if(replay>=0&&replay+1<args.Length)return ReplayCheck(args[replay+1]);
             using(var form=new StationForm(root,source)){
                 int i=Array.IndexOf(args,"--ui-autotest");if(i>=0)return form.RunUiAutoTest(args[i+1])?0:1;
                 i=Array.IndexOf(args,"--ui-self-test");if(i>=0){form.SaveUiTest(args[i+1]);return 0;}

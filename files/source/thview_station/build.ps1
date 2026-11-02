@@ -14,7 +14,7 @@ $uiPath=Join-Path $buildFolder 'StationUI.build.exe'
 $exePath=Join-Path $Output 'MS01_Workstation.exe'
 $utf8=New-Object Text.UTF8Encoding($false)
 $compiler='C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$uiNames=@('StationLayout.cs','StationConnection.cs','StationProjectFiles.cs','StationPreview.cs','StationDiagnostics.cs','StationProgram.cs','StationShell.cs','ProcessJob.cs','StationRenderer.cs','StationAnnotator.cs')
+$uiNames=@('StationLayout.cs','StationConnection.cs','StationProjectFiles.cs','StationPreview.cs','StationDiagnostics.cs','StationProgram.cs','StationShell.cs','StationReplay.cs','ProcessJob.cs','StationRenderer.cs','StationAnnotator.cs')
 $uiSources=@($uiNames|ForEach-Object {Join-Path $PSScriptRoot $_})
 & $compiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll ('/win32manifest:'+(Join-Path $PSScriptRoot 'StationUI.manifest')) ('/out:'+$uiPath) @uiSources
 if($LASTEXITCODE -ne 0){throw 'Front-end compilation failed'}
@@ -41,7 +41,7 @@ $zip=[IO.Compression.ZipFile]::Open($payloadPath,[IO.Compression.ZipArchiveMode]
 $prefix='MS01_Windows_Portable/'
 function Add-File([string]$source,[string]$target){$old=$zip.GetEntry($target);if($old){$old.Delete()};[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$source,$target,[IO.Compression.CompressionLevel]::Optimal)|Out-Null}
 function Add-Text([string]$target,[string]$value){$old=$zip.GetEntry($target);if($old){$old.Delete()};$entry=$zip.CreateEntry($target);$s=$entry.Open();try{$bytes=$utf8.GetBytes($value);$s.Write($bytes,0,$bytes.Length)}finally{$s.Dispose()}}
-$modules=@('atomic_json','body_acquisition','body_stability','camera_session','capture_status','classic_hands','classic_hands_v4','depth_fusion','detail_geometry','full_hand21','frame_adaptation','test_frame_adaptation','gpu_body','test_gpu_body','ir_depth_view','test_ir_depth_view','ir_quality','leg_refinement','live_frames','ms01_detail_viewer','ms01_detail_viewer_v4','ms01_live_v2','partial_body','performance_runtime','person_features','person_tracker','pose_ranges','rtm_hand21','yolo_body')
+$modules=@('atomic_json','body_acquisition','body_stability','camera_session','capture_status','classic_hands','classic_hands_v4','depth_fusion','detail_geometry','full_hand21','frame_adaptation','test_frame_adaptation','gpu_body','test_gpu_body','ir_depth_view','test_ir_depth_view','ir_quality','leg_refinement','live_frames','ms01_detail_viewer','ms01_detail_viewer_v4','ms01_live_v2','partial_body','performance_runtime','person_features','person_tracker','pose_ranges','rtm_hand21','session_recorder','yolo_body')
 $projectFolder=Join-Path $Output 'source';New-Item -ItemType Directory -Path (Join-Path $projectFolder 'thview_station') -Force|Out-Null
 try{
     foreach($obsolete in @('app/thview_station/StationUI.cs','source/thview_station/StationUI.cs')){$entry=$zip.GetEntry($prefix+$obsolete);if($entry){$entry.Delete()}}

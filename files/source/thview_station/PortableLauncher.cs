@@ -67,6 +67,12 @@ sealed class LauncherJob : IDisposable {
 // Small launcher only. Python, models and SDK files live beside it in files/.
 static class PortableLauncher {
     static string Quote(string value) { return "\""+value.Replace("\"","\\\"")+"\""; }
+    static void TrySetEnv(ProcessStartInfo start,string name,string value){
+        try{start.EnvironmentVariables[name]=value;}catch(ArgumentException){}
+    }
+    static void TryRemoveEnv(ProcessStartInfo start,string name){
+        try{start.EnvironmentVariables.Remove(name);}catch(ArgumentException){}
+    }
     [STAThread] static int Main(string[] args) {
         string logPath=null;
         bool quiet=Array.IndexOf(args,"--no-dialog")>=0;
@@ -93,10 +99,12 @@ static class PortableLauncher {
             string logs=Path.Combine(root,"outputs","launcher_logs");Directory.CreateDirectory(logs);
             logPath=Path.Combine(logs,"run_"+DateTime.Now.ToString("yyyyMMdd_HHmmss_fff")+".log");
             var start=new ProcessStartInfo(executable,arguments) {WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-            start.EnvironmentVariables["MS01_GPU_DEPS"]=Path.Combine(home,"gpu-deps");
-            start.EnvironmentVariables["MS01_SOURCE_ROOT"]=Directory.Exists(Path.Combine(home,"source"))?Path.Combine(home,"source"):Path.Combine(root,"source");
-            start.EnvironmentVariables["PYTHONUTF8"]="1";start.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
-            start.EnvironmentVariables.Remove("PYTHONHOME");start.EnvironmentVariables.Remove("PYTHONPATH");
+            // 同名不同大小写的环境变量（HTTPS_PROXY/https_proxy）会让
+            // ProcessStartInfo.EnvironmentVariables 抛"已添加项"，启动器就再也起不来。
+            TrySetEnv(start,"MS01_GPU_DEPS",Path.Combine(home,"gpu-deps"));
+            TrySetEnv(start,"MS01_SOURCE_ROOT",Directory.Exists(Path.Combine(home,"source"))?Path.Combine(home,"source"):Path.Combine(root,"source"));
+            TrySetEnv(start,"PYTHONUTF8","1");TrySetEnv(start,"PYTHONIOENCODING","utf-8");
+            TryRemoveEnv(start,"PYTHONHOME");TryRemoveEnv(start,"PYTHONPATH");
             using(var job=new LauncherJob())
             using(var log=new StreamWriter(logPath,false,new UTF8Encoding(false)))using(var child=new Process()) {
                 object sync=new object();log.AutoFlush=true;child.StartInfo=start;

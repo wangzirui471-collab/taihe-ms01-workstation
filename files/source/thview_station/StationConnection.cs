@@ -43,7 +43,7 @@ public partial class StationForm {
             if(!server&&testFrame!=null)arguments+=" --shared-frame "+Q(testFrame);
             if(!server&&remote.Text.Trim().Length>0){lastRemote=remote.Text.Trim().TrimEnd('/');lastToken=token.Text;}
             var start=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),arguments){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-            start.EnvironmentVariables["MS01_PAIR_TOKEN"]=token.Text;start.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
+            SetStartEnv(start,"MS01_PAIR_TOKEN",token.Text);SetStartEnv(start,"PYTHONIOENCODING","utf-8");
             worker=new Process {StartInfo=start};worker.OutputDataReceived+=(s,e)=>{if(e.Data!=null)Log(e.Data);};worker.ErrorDataReceived+=(s,e)=>{if(e.Data!=null)Log(e.Data);};worker.Start();worker.BeginOutputReadLine();worker.BeginErrorReadLine();
             connect.Enabled=false;disconnect.Enabled=true;role.Enabled=false;cameraIp.Enabled=false;remote.Enabled=false;token.Enabled=false;fps.Enabled=false;provider.Enabled=false;
             state.Text=server?"GPU 模型正在初始化……\n就绪后监听端口 8890。":"相机正在连接……";lastVersion=0;Log(server?"服务仅供局域网配对客户端访问。请将本机 IPv4 地址和配对码填写到相机电脑。":"USB 相机连接已请求，等待 SDK 原始帧。");

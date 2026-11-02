@@ -13,6 +13,9 @@ using System.Collections.Generic;
 using System.Windows.Forms;
 
 public partial class StationForm : Form {
+    // 页签序号写死过一次就出过事：插入"回放"页时设备页从 1 变成 2，散落的字面量
+    // 会让自检默默检查错的页面。集中成常量。
+    const int LiveTab=0, ReplayTab=1, DeviceTab=2, CalibTab=3, TrainTab=4;
     readonly string root,project;
     readonly string session=Guid.NewGuid().ToString("N");
     readonly JavaScriptSerializer json=new JavaScriptSerializer();
@@ -87,14 +90,18 @@ public partial class StationForm : Form {
         tabLog=DrawerTab("日志",62);tabLog.Location=new Point(282,4);
         var exportCsv=DrawerTab("导出本帧数据",118);exportCsv.Location=new Point(6,31);
         toggleDrawer=DrawerTab("收起 ▶",96);toggleDrawer.Location=new Point(128,31);
+        // 录制放在这里而不是菜单里：回放页的数据就来自这一次点击，操作员必须
+        // 一眼看到"现在到底在不在录"。
+        recordToggle=DrawerTab("● 开始录制",112);recordToggle.Location=new Point(228,31);
         tabJoint.Click+=(s,e)=>ShowDrawerTab(0);
         tabDepth.Click+=(s,e)=>ShowDrawerTab(1);
         tabSkeleton.Click+=(s,e)=>ShowDrawerTab(2);
         tabLog.Click+=(s,e)=>ShowDrawerTab(3);
         exportCsv.Click+=(s,e)=>ExportJointCsv();
         toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
+        recordToggle.Click+=(s,e)=>ToggleRecording();
         head.Controls.Add(tabJoint);head.Controls.Add(tabDepth);head.Controls.Add(tabSkeleton);head.Controls.Add(tabLog);
-        head.Controls.Add(exportCsv);head.Controls.Add(toggleDrawer);
+        head.Controls.Add(exportCsv);head.Controls.Add(toggleDrawer);head.Controls.Add(recordToggle);
         head.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
 
         drawerBody=new Panel{Dock=DockStyle.Fill};
@@ -192,7 +199,7 @@ public partial class StationForm : Form {
     readonly TextBox drawerLog=new TextBox();
     readonly Label drawerHint=new Label();
     TableLayoutPanel jointPanel; Panel drawerBody; SplitContainer split;
-    Button tabJoint,tabDepth,tabSkeleton,tabLog,toggleDrawer;
+    Button tabJoint,tabDepth,tabSkeleton,tabLog,toggleDrawer,recordToggle;
     readonly Panel rail=new Panel();
     Button[] railButtons;
     readonly Label deviceStatus=new Label();
@@ -293,6 +300,7 @@ public partial class StationForm : Form {
             else if(e.Control&&e.KeyCode==Keys.S){SaveSnapshot();e.Handled=true;}
             else if(e.Control&&e.KeyCode==Keys.L){ShowLogWindow();e.Handled=true;}
             else if(e.KeyCode==Keys.F1){ShowDiagnostics();e.Handled=true;}
+            else if(e.KeyCode==Keys.Space&&tabs.SelectedIndex==ReplayTab){ToggleReplay();e.Handled=true;}
         };
         var top=new TableLayoutPanel{Dock=DockStyle.Top,ColumnCount=1,RowCount=2,Height=80};
         top.RowStyles.Add(new RowStyle(SizeType.Absolute,48));top.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
@@ -310,15 +318,18 @@ public partial class StationForm : Form {
         tabs.HandleCreated+=(s,e)=>ClipTabStrip();
         tabs.Resize+=(s,e)=>ClipTabStrip();
         tabs.SelectedIndexChanged+=(s,e)=>ClipTabStrip();
-        var live=new TabPage("实时感知");var devicePage=new TabPage("设备");
+        var live=new TabPage("实时感知");
+        var replayTab=new TabPage("回放");
+        var devicePage=new TabPage("设备");
         var calibPage=new TabPage("标定");
         var trainPage=new TabPage("标注 / 训练");
-        tabs.TabPages.AddRange(new TabPage[]{live,devicePage,calibPage,trainPage});
+        tabs.TabPages.AddRange(new TabPage[]{live,replayTab,devicePage,calibPage,trainPage});
         var mainArea=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(8,13,20)};
         mainArea.Controls.Add(tabs);
         rail.Dock=DockStyle.Left;rail.Width=148;rail.BackColor=Color.FromArgb(9,15,22);
         mainArea.Controls.Add(rail);
         BuildRail();
+        BuildReplayPage(replayTab);
         BuildDevicePage(devicePage);
         BuildCalibPage(calibPage);
 
@@ -429,7 +440,7 @@ public partial class StationForm : Form {
         var caption=new Label{Text="泰合 TH-MS01",Dock=DockStyle.Top,Height=44,ForeColor=Color.White,
             Font=new Font("Microsoft YaHei UI",10f,FontStyle.Bold),TextAlign=ContentAlignment.MiddleCenter};
         rail.Controls.Add(nav);rail.Controls.Add(caption);
-        string[] names={"实时感知","设备","标定","标注 / 训练"};
+        string[] names={"实时感知","回放","设备","标定","标注 / 训练"};
         railButtons=new Button[names.Length];
         for(int i=0;i<names.Length;i++){
             int index=i;
@@ -441,7 +452,9 @@ public partial class StationForm : Form {
             button.Click+=(s,e)=>{if(index<tabs.TabPages.Count)tabs.SelectedIndex=index;};
             railButtons[i]=button;nav.Controls.Add(button);
         }
-        tabs.SelectedIndexChanged+=(s,e)=>{StyleRail();if(tabs.SelectedIndex!=0)probeLabel.Visible=false;};
+        tabs.SelectedIndexChanged+=(s,e)=>{StyleRail();if(tabs.SelectedIndex!=0)probeLabel.Visible=false;
+            // 离开回放页就停下来：没人看着的时候继续解码只会白占 CPU。
+            if(tabs.SelectedIndex!=ReplayTab)ReplayPause();};
         StyleRail();
     }
     void ClipTabStrip(){
@@ -479,7 +492,7 @@ public partial class StationForm : Form {
         page.Controls.Add(flow);
     }
     void RefreshDevicePage(bool force){
-        if(tabs.SelectedIndex!=1)return;
+        if(tabs.SelectedIndex!=DeviceTab)return;
         var now=DateTime.UtcNow;
         if(!force&&(now-lastDeviceRefresh).TotalMilliseconds<600)return;
         lastDeviceRefresh=now;
@@ -494,6 +507,7 @@ public partial class StationForm : Form {
         lines.Add("结果年龄      "+keypointAgeMs.ToString("0")+" ms      推理 "+lastInferenceMs.ToString("0")+" ms");
         lines.Add("人数 / 骨骼   "+legacyPeople+" / "+legacyBody+"/33      手 "+legacyHands+" / "+legacyFingers+" 点");
         lines.Add("采集重开      "+lastCaptureRestarts+" 次");
+        lines.Add("会话录制      "+RecordSummaryText()+"      会话目录 "+ReplayRoot());
         lines.Add("");
         lines.Add("执行设备      "+execDevice.Text);
         lines.Add("人体模型      "+bodyModel.Text);

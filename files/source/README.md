@@ -47,7 +47,7 @@
 
 ## 代码和文件
 
-先打开 [工程导航.md](工程导航.md)，按功能查找实际源码。界面已拆为 6 个 C# 文件；客户端主循环、远程请求、骨架绘制、帧率统计各在单独的 Python 文件中。交付目录内的 `MS01_Workstation.code-workspace` 可以用 VS Code 直接打开源码目录。
+先打开 [工程导航.md](工程导航.md)，按功能查找实际源码。界面已拆为 7 个 C# partial（Layout / Shell / Connection / Preview / Diagnostics / ProjectFiles / Replay）加上入口、绘制、标注窗口与作业对象；客户端主循环、远程请求、骨架绘制、帧率统计、会话录制各在单独的 Python 文件中。交付目录内的 `MS01_Workstation.code-workspace` 可以用 VS Code 直接打开源码目录。
 
 界面不提供源码页；源码在交付目录 `source/`，完整编辑请用编辑器打开后重新构建 EXE。
 
@@ -60,6 +60,18 @@
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\source\thview_station\build.ps1 -Output .\rebuilt
 ```
+
+## 会话录制与回放
+
+实时感知页右侧面板第二行有"● 开始录制"。录制把每一帧的同一组数据（IR、同一帧 SDK 深度、同一帧关键点）追加进 `files\outputs\sessions\session_<时间戳>\`：`session.json` 清单、`frames.jsonl` 索引、`ir.bin`（8 位 JPEG）、`depth.bin`（zlib 的 uint16，SDK 原始单位）、`keypoints.bin`（与 `latest_keypoints.json` 同结构）。
+
+回放在左导航"回放"页：选会话后用播放/暂停（空格）、单帧步进、时间轴拖动、0.5×–4× 倍速、骨骼叠加开关；鼠标悬停显示该像素深度。回放不做重新推理，播的就是当时的结果。
+
+- 录制帧率等于推理帧率，不是相机帧率。
+- 编码在独立线程，实时链路只多一次数组拷贝；磁盘跟不上时丢帧并记 `dropped`，不拖慢画面。
+- 上限：单次 600 秒 / 单会话 4 GB，自动停止并写 `stop_reason`。程序不自动删除旧会话。
+- 会话自检：`files\app\StationUI.exe --replay-check <会话目录>` 写 `replay_check.json`；Python 侧另有 `app\thview_station\replay_check.py <会话目录>`。
+- 本轮实测：界面自检 74 项（含 8 项回放断言）全通过；录制单测 10 项通过；真实推理链路录出的会话被 Python 与 C# 双向读通，含 zlib 深度与 JPEG IR。未验：连续有人场景下的长时录制稳定性、真实码率下的体积与上限到达时间。
 
 ## 程序内人工标注与数据库
 

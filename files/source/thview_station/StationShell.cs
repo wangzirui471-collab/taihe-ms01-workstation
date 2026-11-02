@@ -255,6 +255,13 @@ public partial class StationForm {
             default:return " --pose-backend mediapipe --pose-landmarker full";
         }
     }
+    // 环境块里同名不同大小写的变量（HTTPS_PROXY / https_proxy 在装了代理工具的机器上
+    // 很常见）会让 ProcessStartInfo.EnvironmentVariables 抛 ArgumentException
+    // "已添加项"，整条启动链就断在这一行赋值上，操作员只看到"本机识别失败"。
+    // 这些变量多数父进程已经有了，漏设一个也不能拦住启动。
+    static void SetStartEnv(ProcessStartInfo start,string name,string value){
+        try{start.EnvironmentVariables[name]=value;}catch(ArgumentException){}
+    }
     System.Windows.Forms.Timer temperatureTimer;
     string sensorTemperature="--";
     volatile bool temperatureBusy;
@@ -342,6 +349,7 @@ public partial class StationForm {
         if(legacyDir!=null)lines.AppendLine("输出目录：" + legacyDir);
         lines.AppendLine("人数：" + legacyPeople + "  骨骼：" + legacyBody + "/33  手指：" + legacyHands + " 手 / " + legacyFingers + " 点");
         lines.AppendLine("推理：" + inferFps.ToString("0.0") + " fps  显示：" + displayFps.ToString("0.0") + " fps");
+        lines.AppendLine("会话录制：" + RecordSummaryText());
         string presetScale,presetHand;string presetName=PerfPreset(out presetScale,out presetHand);
         lines.AppendLine("性能档位：" + presetName + "  人体模型：" + bodyModel.Text + "  手部模型：" + handModel.Text);
         lines.AppendLine("检测置信度：" + poseConf.Value.ToString("0.00"));
@@ -391,6 +399,8 @@ public partial class StationForm {
             legacyDir=Path.Combine(root,"outputs","local_"+DateTime.Now.ToString("HHmmss"));
             Directory.CreateDirectory(legacyDir);
             try{File.Delete(Path.Combine(legacyDir,"stop.request"));}catch(Exception){}
+            // 重连（相机掉线自动重试）时把录制意图重新写一遍：控制文件在新目录里。
+            WriteRecordControl();
             // Confidence values stay the shipped defaults; the body and hand
             // networks come from the connect dialog selectors.
             string poseScale,handEvery;
@@ -411,15 +421,15 @@ public partial class StationForm {
             UiLog("性能档位="+preset+" 人体模型="+bodyModel.Text+" 手部模型="+handModel.Text+" pose_scale="+poseScale+" hand_every="+handEvery);
             var start=new ProcessStartInfo(python,args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
                 RedirectStandardOutput=true,RedirectStandardError=true};
-            start.EnvironmentVariables["PYTHONPATH"]=String.Join(";",new string[]{
+            SetStartEnv(start,"PYTHONPATH",String.Join(";",new string[]{
                 Path.Combine(root,"app"),Path.Combine(root,"app","pose-win-deps"),
-                Path.Combine(root,"app","hand21-deps"),Path.Combine(root,"app","thview_station")});
-            start.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";
+                Path.Combine(root,"app","hand21-deps"),Path.Combine(root,"app","thview_station")}));
+            SetStartEnv(start,"PYTHONIOENCODING","utf-8");
             bool useGpu=execDevice.SelectedIndex==1;
             // "auto" prefers CUDA, then DirectML, but never silently claims a
             // GPU when only the CPU provider exists (viewer falls back to CPU).
-            start.EnvironmentVariables["MS01_EXECUTION_PROVIDER"]=useGpu?"auto":"cpu-test";
-            start.EnvironmentVariables["MS01_GPU_DEPS"]=Path.GetFullPath(Path.Combine(root,"..","gpu-deps"));
+            SetStartEnv(start,"MS01_EXECUTION_PROVIDER",useGpu?"auto":"cpu-test");
+            SetStartEnv(start,"MS01_GPU_DEPS",Path.GetFullPath(Path.Combine(root,"..","gpu-deps")));
             UiLog("执行设备="+(useGpu?"GPU(auto: CUDA→DirectML)":"CPU"));
             legacyProc=new Process{StartInfo=start};
             legacyProc.OutputDataReceived+=(s,e)=>{if(e.Data!=null)Log(e.Data);};
@@ -455,6 +465,7 @@ public partial class StationForm {
         try{if(process!=null)process.Dispose();}catch(Exception){}
         if(job!=null){try{job.Dispose();}catch(Exception){}}
         legacyDir=null;lastLegacyStamp=DateTime.MinValue;
+        ResetRecordingUi();
         connect.Enabled=true;disconnect.Enabled=false;role.Enabled=true;remote.Enabled=role.SelectedIndex==0;
         cameraIp.Enabled=role.SelectedIndex==0;provider.Enabled=true;fps.Enabled=role.SelectedIndex==0;token.Enabled=true;
         execDevice.Enabled=true;
@@ -473,6 +484,73 @@ public partial class StationForm {
                 using(var reader=new StreamReader(stream,Encoding.UTF8))return reader.ReadToEnd();
             }
         }catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
+    }
+    // ---------------- 会话录制（回放页的数据来源） ----------------
+    // 界面和识别进程之间只用一个文件对话：<输出目录>\record_control.txt 写 on/off，
+    // 后端把它当成"想要的状态"而不是一次事件。这样相机掉线、识别进程被看门狗重启
+    // 之后，操作员按下的录制意图还在，不会悄悄停录。
+    bool recordWanted; DateTime lastRecordPoll=DateTime.MinValue;
+    Dictionary<string,object> recordState;
+    string RecordControlPath(){return legacyDir==null?null:Path.Combine(legacyDir,"record_control.txt");}
+    void WriteRecordControl(){
+        try{
+            string path=RecordControlPath();
+            if(path==null)return;
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path,recordWanted?"on":"off");
+        }catch(Exception error){UiLog("录制控制写入失败："+error.Message);}
+    }
+    void ToggleRecording(){
+        if(legacyProc==null||legacyDir==null){
+            UiLog("先点“本机识别”，有画面之后才能录制会话");
+            recordToggle.Text="● 开始录制";
+            return;
+        }
+        recordWanted=!recordWanted;
+        WriteRecordControl();
+        recordToggle.Text=recordWanted?"● 正在开始…":"● 正在停止…";
+        UiLog(recordWanted?"请求开始录制会话":"请求停止录制会话");
+    }
+    string RecordSummaryText(){
+        if(recordState==null)return legacyProc==null?"未运行":"未录制";
+        string state=Value(recordState,"state","unknown");
+        if(state=="recording")return "录制中 "+Value(recordState,"frames","0")+" 帧 / "+Value(recordState,"seconds","0")+" s";
+        if(state=="finished")return "已停止（"+Value(recordState,"stop_reason","-")+"）"+Value(recordState,"frames","0")+" 帧";
+        return state;
+    }
+    void RefreshRecording(){
+        if(recordToggle==null)return;
+        if((DateTime.UtcNow-lastRecordPoll).TotalMilliseconds<400)return;
+        lastRecordPoll=DateTime.UtcNow;
+        string path=legacyDir==null?null:Path.Combine(legacyDir,"recording.json");
+        Dictionary<string,object> data=null;
+        if(path!=null&&File.Exists(path)){
+            string text=ReadSharedText(path);
+            if(text!=null&&text.Trim().Length>2){
+                try{data=json.Deserialize<Dictionary<string,object>>(text);}catch(Exception){}
+            }
+        }
+        recordState=data;
+        string state=data==null?"unknown":Value(data,"state","unknown");
+        double seconds=0;object value;
+        if(data!=null&&data.TryGetValue("seconds",out value)&&value!=null)double.TryParse(Convert.ToString(value),out seconds);
+        if(state=="recording"){
+            recordToggle.Text="■ 停止录 "+(int)seconds+"s";
+            recordToggle.BackColor=Color.FromArgb(150,42,48);
+            recordToggle.ForeColor=Color.White;
+        }else{
+            recordToggle.Text=recordWanted?(legacyProc==null?"● 开始录制":"● 等待画面…"):"● 开始录制";
+            recordToggle.BackColor=Color.FromArgb(24,40,57);
+            recordToggle.ForeColor=Color.FromArgb(198,220,236);
+        }
+    }
+    void ResetRecordingUi(){
+        recordWanted=false;recordState=null;lastRecordPoll=DateTime.MinValue;
+        if(recordToggle!=null){
+            recordToggle.Text="● 开始录制";
+            recordToggle.BackColor=Color.FromArgb(24,40,57);
+            recordToggle.ForeColor=Color.FromArgb(198,220,236);
+        }
     }
     string AnnotationProjectPath(){
         string saved=ReadSharedText(Path.Combine(root,"config","annotation_project.txt")).Trim();
@@ -863,5 +941,6 @@ public partial class StationForm {
             }
         }catch(IOException){}
         catch(Exception error){UiLog("刷新异常："+error.Message);}
+        try{RefreshRecording();}catch(Exception error){UiLog("录制状态刷新异常："+error.Message);}
     }
 }

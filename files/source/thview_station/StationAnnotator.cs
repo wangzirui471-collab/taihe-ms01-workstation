@@ -12,6 +12,8 @@ using System.Windows.Forms;
 public class AnnotationStore {
     readonly string folder, python, script;
     public string Database { get { return Path.Combine(folder, "annotations.sqlite"); } }
+    /// <summary>上一次调用 annotation_db.py 失败的原因（stderr 或异常）。界面显示它，别再只说"不可用"。</summary>
+    public static string LastChildError;
 
     public AnnotationStore(string project, string filesRoot) {
         folder = project;
@@ -22,14 +24,23 @@ public class AnnotationStore {
     static string Quote(string value) { return "\"" + value.Replace("\"", "\\\"") + "\""; }
 
     string Run(params string[] arguments) {
-        if (!File.Exists(python) || !File.Exists(script)) return null;
+        LastChildError = null;
+        if (!File.Exists(python) || !File.Exists(script)) {
+            LastChildError = "找不到 " + python + " 或 " + script;
+            return null;
+        }
         try {
             var start = new ProcessStartInfo(python, "-u " + Quote(script) + " " + string.Join(" ", arguments)) {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 WorkingDirectory = folder
             };
-            start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            // Windows 的环境块里同时存在 HTTPS_PROXY 与 https_proxy 时，
+            // ProcessStartInfo.EnvironmentVariables（大小写不敏感）会抛
+            // ArgumentException "已添加项"，子进程根本起不来。这一项只是让
+            // 中文路径更稳，失败也不该拦住数据库操作。
+            try { start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch (ArgumentException) { }
+
             using (var process = Process.Start(start)) {
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
@@ -40,14 +51,23 @@ public class AnnotationStore {
                     string trimmed = line.Trim();
                     if (trimmed.StartsWith("{") && trimmed.EndsWith("}")) return trimmed;
                 }
+                errors = errors == null ? "" : errors.Trim();
+                LastChildError = "annotation_db.py 退出码 " + process.ExitCode + "，没有输出 JSON"
+                    + (errors.Length > 0 ? "：" + (errors.Length > 400 ? errors.Substring(0, 400) : errors) : "");
             }
-        } catch (Exception) { }
+        } catch (Exception error) {
+            // 静默吞掉过一次，结果只看到"数据库工具不可用"，查了很久。至少留下原因。
+            LastChildError = error.GetType().Name + ": " + error.Message;
+        }
         return null;
     }
 
     static Dictionary<string, object> Parse(string payload, out string error) {
         error = null;
-        if (payload == null) { error = "数据库工具不可用"; return null; }
+        if (payload == null) {
+            error = "数据库工具不可用" + (AnnotationStore.LastChildError == null ? "" : "（" + AnnotationStore.LastChildError + "）");
+            return null;
+        }
         try {
             var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(payload);
             object ok;
@@ -783,10 +803,10 @@ public class AnnotationForm : Form {
             var start = new ProcessStartInfo(python, "-u \"" + viewer + "\" --image \"" + image + "\" --headless --rotate 0 --hand-backend rtmpose --hand-budget 2 --pose-backend " + backend + " --pose-conf 0.4 --pose-tracking 0.3 --hand-hits 1 --raw-preview --output-dir \"" + tmp + "\"") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = root
             };
-            start.EnvironmentVariables["PYTHONPATH"] = String.Join(";", new string[] {
+            try { start.EnvironmentVariables["PYTHONPATH"] = String.Join(";", new string[] {
                 Path.Combine(root, "app"), Path.Combine(root, "app", "pose-win-deps"),
-                Path.Combine(root, "app", "hand21-deps"), Path.Combine(root, "app", "thview_station") });
-            start.EnvironmentVariables["MS01_EXECUTION_PROVIDER"] = "cpu-test";
+                Path.Combine(root, "app", "hand21-deps"), Path.Combine(root, "app", "thview_station") }); } catch (ArgumentException) { }
+            try { start.EnvironmentVariables["MS01_EXECUTION_PROVIDER"] = "cpu-test"; } catch (ArgumentException) { }
             using (var process = Process.Start(start)) {
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
