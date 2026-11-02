@@ -45,22 +45,46 @@ public partial class StationForm : Form {
         }catch(Exception){}
         // Right panel share: min sizes first (SplitContainer throws when a min
         // exceeds the current width), then a ~300 px panel the user can drag.
+        LayoutSplits();
+        FitHeader();
+    }
+    // 两条分隔条的默认占比：右抽屉约 470 px；双画面开着时抽屉让出位置，
+    // 否则 IR 只剩 250 px 宽，谁都看不清。两条都能手动拖，这里只是默认值。
+    void LayoutSplits(){
         if(split!=null&&split.Width>700){
             try{
                 split.Panel1MinSize=Math.Min(340,split.Width-300);
                 split.Panel2MinSize=Math.Min(280,split.Width-360);
-                int want=split.Width-split.SplitterWidth-470;   // panel2 keeps ~470 px
+                int want=split.Width-split.SplitterWidth-(DualPaneVisible()?380:470);
                 if(want>=split.Panel1MinSize)split.SplitterDistance=want;
             }catch(Exception){}
         }
-        FitHeader();
+        if(dual!=null&&dual.Width>440&&!dual.Panel2Collapsed){
+            try{
+                dual.Panel1MinSize=Math.Min(260,dual.Width-220);
+                dual.Panel2MinSize=Math.Min(180,dual.Width-300);
+                int want=dual.Width*3/5;
+                if(want<dual.Panel1MinSize)want=dual.Panel1MinSize;
+                int limit=dual.Width-dual.Panel2MinSize-dual.SplitterWidth;
+                if(want<=limit)dual.SplitterDistance=want;
+            }catch(Exception){}
+        }
     }
     void FitHeader(){
         if(badges==null)return;
         bool narrow=ClientSize.Width<1040;
         fpsBadge.Visible=!narrow;
         displayConfLabel.Visible=!narrow;
-        badges.Width=narrow?470:620;
+        if(narrow){
+            // 窄屏收窄徽标，保证显示阈值滑块仍完整可拖（自检有一条断言专门看这个）。
+            backendBadge.Width=96;bodyBadge.Width=88;handBadge.Width=88;
+            badges.Width=470;
+        }else{
+            backendBadge.Width=132;bodyBadge.Width=100;handBadge.Width=104;
+            // 宽度按徽标+标签+滑块实测留 20 px 余量：写 620 时滑块右边界是 639，
+            // 会被 display_slider_visible 这条断言判不通过。
+            badges.Width=692;
+        }
     }
     void LoadFaceMode(){
         try{string path=Path.Combine(root,"config","face_points.txt");
@@ -120,9 +144,13 @@ public partial class StationForm : Form {
         jointTable.BackColor=Color.FromArgb(9,15,22);jointTable.ForeColor=Color.FromArgb(226,238,246);
         // X/Y stay in the row data (highlight + CSV) but not as columns: at a
         // 470 px panel they only fit as "1..", which helps nobody.
-        jointTable.Columns.Add("关节",82);jointTable.Columns.Add("可见性",54);
-        jointTable.Columns.Add("距离",96);jointTable.Columns.Add("状态 / 原因",118);
-        jointTable.Columns.Add("角度 / 手势",72);
+        // 列宽按可用宽度自动分配：关节/可见性/角度先保底，状态列吃掉剩余。
+        // 双画面开着时抽屉默认只有 380 px，写死列宽会出现"左…"这种截断。
+        jointTable.Columns.Add("关节",80);jointTable.Columns.Add("可见性",50);
+        jointTable.Columns.Add("距离",78);jointTable.Columns.Add("状态 / 原因",100);
+        jointTable.Columns.Add("角度 / 手势",54);
+        jointTable.Resize+=(s,e)=>SizeJointColumns();
+        SizeJointColumns();
         jointTable.SelectedIndexChanged+=(s,e)=>HighlightSelectedJoint();
         jointPanel.Controls.Add(drawerHint,0,0);
         jointPanel.Controls.Add(jointTable,0,1);
@@ -176,6 +204,52 @@ public partial class StationForm : Form {
         toggleDrawer.Text=open?"收起 ▶":"展开 ◀";
         if(open&&drawerTab==0)RefreshJointTable(true);
     }
+    bool DualPaneVisible(){return dual!=null&&!dual.Panel2Collapsed;}
+    // 关节表列宽：按可用宽度分配，状态列吃剩余。抽屉被拖窄或双画面挤掉宽度时
+    // 自动收窄，不会出现"左…"这种只显示一个字的列（第一版写死列宽就踩了）。
+    void SizeJointColumns(){
+        if(jointTable==null||jointTable.Columns.Count<5)return;
+        int avail=Math.Max(260,jointTable.ClientSize.Width-6);
+        int name=Math.Max(78,Math.Min(100,avail/4));
+        int visible=Math.Max(46,Math.Min(62,avail*7/50));
+        int distance=Math.Max(78,Math.Min(104,avail*25/100));
+        int angle=Math.Max(48,Math.Min(68,avail*15/100));
+        int state=Math.Max(56,avail-name-visible-distance-angle);
+        jointTable.Columns[0].Width=name;
+        jointTable.Columns[1].Width=visible;
+        jointTable.Columns[2].Width=distance;
+        jointTable.Columns[3].Width=state;
+        jointTable.Columns[4].Width=angle;
+    }
+    void SetDualPane(bool open){SetDualPane(open,true);}
+    void SetDualPane(bool open,bool persist){
+        dualOpen=open;
+        if(dual==null)return;
+        try{dual.Panel2Collapsed=!open;}catch(Exception){}
+        if(dualToggle!=null)dualToggle.Text=open?"双画面 开":"双画面 关";
+        if(persist){
+            try{
+                Directory.CreateDirectory(Path.Combine(root,"config"));
+                File.WriteAllText(Path.Combine(root,"config","dual_pane.txt"),open?"on":"off");
+            }catch(Exception){}
+        }
+        // 切回来时第二块画面是空的，立刻补一帧，别让操作员盯着一块黑。
+        if(open)RefreshSecondPane(true);
+        else{
+            var old=panePicture.Image;panePicture.Image=null;if(old!=null)old.Dispose();
+        }
+        // 开关双画面会改变可用宽度，两条分隔条的默认占比要跟着走一次。
+        LayoutSplits();
+    }
+    void LoadDualPane(){
+        bool open=true;
+        try{
+            string path=Path.Combine(root,"config","dual_pane.txt");
+            if(File.Exists(path))open=File.ReadAllText(path).Trim()!="off";
+        }catch(Exception){}
+        // 读配置时不回写：自检或只读目录都不该改掉操作员的选择。
+        SetDualPane(open,false);
+    }
     System.Windows.Forms.Timer legacyRetryTimer;
     DateTime lastDepthStamp=DateTime.MinValue;
     int lastProcessed=0; double inferFps=0,displayFps=0,keypointAgeMs=0,lastInferenceMs=0;
@@ -216,6 +290,17 @@ public partial class StationForm : Form {
     int drawerTab; bool drawerOpen=true; DateTime lastTableAt=DateTime.MinValue;
     readonly Panel devicePanel=new Panel();
     readonly Badge backendBadge=new Badge(), bodyBadge=new Badge(), handBadge=new Badge(), fpsBadge=new Badge();
+    // 方案 A：状态从各处文字收成一行胶囊（相机/执行/标定/录制），并在画面右侧
+    // 常驻第二块画面（深度或黑底骨骼）。两块画面能同时看，不必在页签里切换。
+    readonly Badge camBadge=new Badge(), execBadge=new Badge(), calibBadge=new Badge(), recordBadge=new Badge();
+    readonly Badge tempBadge=new Badge();
+    FlowLayoutPanel statusRow;
+    SplitContainer dual; Panel paneHost;
+    readonly LiveImageBox panePicture=new LiveImageBox();
+    readonly Label paneCaption=new Label();
+    readonly Label infoBar=new Label();
+    Button dualToggle;
+    bool dualOpen=true; DateTime lastStatusAt=DateTime.MinValue;
     readonly NumericUpDown poseConf=new NumericUpDown();
     readonly TrackBar displayConf=new TrackBar();
     readonly Label displayConfLabel=new Label();
@@ -236,8 +321,9 @@ public partial class StationForm : Form {
         var subtitle=new Label{Text="TH-MS01 红外感知台 · 骨骼与指尖距离",ForeColor=Color.FromArgb(120,180,205),Font=new Font("Microsoft YaHei UI",8.5f),AutoSize=true,Location=new Point(90,17)};
         // Width must fit the four badges + label + trackbar; the old 480 px
         // clipped the slider so the threshold could not be dragged at all.
-        badges=new FlowLayoutPanel{Dock=DockStyle.Right,Width=620,FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(0,12,12,0),BackColor=Theme.Header};
-        backendBadge.Width=84;bodyBadge.Width=96;handBadge.Width=104;fpsBadge.Width=88;
+        badges=new FlowLayoutPanel{Dock=DockStyle.Right,Width=692,FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(0,12,12,0),BackColor=Theme.Header};
+        // 徽标宽度：84 px 时"后端 本机识别"会被截成"后端 本"（第一版就是这样）。
+        backendBadge.Width=132;bodyBadge.Width=100;handBadge.Width=104;fpsBadge.Width=88;
         foreach(var badge in new[]{backendBadge,bodyBadge,handBadge,fpsBadge}){badge.Height=24;badges.Controls.Add(badge);}
         displayConf.Minimum=10;displayConf.Maximum=90;displayConf.TickFrequency=10;displayConf.Value=50;
         displayConf.Width=110;displayConf.Height=24;displayConf.AutoSize=false;displayConf.BackColor=Theme.Header;
@@ -303,9 +389,11 @@ public partial class StationForm : Form {
             else if(e.KeyCode==Keys.F1){ShowDiagnostics();e.Handled=true;}
             else if(e.KeyCode==Keys.Space&&tabs.SelectedIndex==ReplayTab){ToggleReplay();e.Handled=true;}
         };
-        var top=new TableLayoutPanel{Dock=DockStyle.Top,ColumnCount=1,RowCount=2,Height=80};
+        var top=new TableLayoutPanel{Dock=DockStyle.Top,ColumnCount=1,RowCount=3,Height=112};
         top.RowStyles.Add(new RowStyle(SizeType.Absolute,48));top.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute,32));
         top.Controls.Add(header,0,0);top.Controls.Add(menu,0,1);
+        top.Controls.Add(BuildStatusRow(),0,2);
 
         tabs.Dock=DockStyle.Fill;
         // A-style navigation: the tab strip is hidden and the left rail drives it.
@@ -339,9 +427,15 @@ public partial class StationForm : Form {
         hudLeft.AutoSize=true;hudLeft.Font=new Font("Consolas",9.5f,FontStyle.Bold);
         hudRight.Text="";hudRight.ForeColor=Color.FromArgb(255,196,0);hudRight.BackColor=Color.Transparent;
         hudRight.AutoSize=true;hudRight.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        // A 方案的底部信息条：这一帧是什么、多新鲜、花了多久、距离什么口径。
+        // 常驻在画面底部，操作员不用切到设备页。
+        infoBar.Dock=DockStyle.Bottom;infoBar.Height=22;infoBar.BackColor=Color.FromArgb(8,22,36);
+        infoBar.ForeColor=Color.FromArgb(150,190,215);infoBar.Font=new Font("Consolas",8.5f);
+        infoBar.TextAlign=ContentAlignment.MiddleLeft;infoBar.Padding=new Padding(8,0,0,0);
+        infoBar.Text="";
         viewport.Dock=DockStyle.Fill;viewport.Padding=new Padding(10);
         hudLeft.Location=new Point(14,10);hudRight.Location=new Point(600,10);
-        viewport.Controls.Add(picture);viewport.Controls.Add(hudLeft);viewport.Controls.Add(hudRight);
+        viewport.Controls.Add(picture);viewport.Controls.Add(infoBar);viewport.Controls.Add(hudLeft);viewport.Controls.Add(hudRight);
         probeLabel.Text="";probeLabel.AutoSize=true;probeLabel.Visible=false;probeLabel.BackColor=Color.FromArgb(160,0,0,0);
         probeLabel.ForeColor=Color.FromArgb(255,236,120);probeLabel.Font=new Font("Consolas",9f);
         viewport.Controls.Add(probeLabel);
@@ -373,11 +467,23 @@ public partial class StationForm : Form {
         depthView.Dock=DockStyle.Fill;depthView.Padding=new Padding(6);
         depthView.Controls.Add(depthPicture);depthView.Controls.Add(depthHeader);
         BuildDrawer();
-        // The side panel lives on the RIGHT with a draggable divider: drag to
-        // change the IR / panel share, collapse to make the IR view full screen.
+        // 双画面：IR 与深度（或黑底骨骼）并排常驻。右侧的第二块画面不是页签的
+        // 复制品 —— 抽屉可以收起/切到别的页，第二块画面照样更新（看深度的人
+        // 不必牺牲关节表）。
+        paneCaption.Text="深度图（SDK）";paneCaption.Dock=DockStyle.Top;paneCaption.Height=24;
+        paneCaption.BackColor=Color.FromArgb(20,32,45);paneCaption.ForeColor=Color.FromArgb(198,220,236);
+        paneCaption.TextAlign=ContentAlignment.MiddleLeft;paneCaption.Padding=new Padding(8,0,0,0);
+        paneCaption.Font=new Font("Microsoft YaHei UI",8f);
+        panePicture.Dock=DockStyle.Fill;panePicture.BackColor=Theme.Viewport;panePicture.SizeMode=PictureBoxSizeMode.Zoom;
+        paneHost=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(8,13,20),Padding=new Padding(0)};
+        paneHost.Controls.Add(panePicture);paneHost.Controls.Add(paneCaption);
+        dual=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Vertical,
+            BackColor=Theme.Header,SplitterWidth=5};
+        dual.Panel1.Controls.Add(viewport);
+        dual.Panel2.Controls.Add(paneHost);
         split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Vertical,
             BackColor=Theme.Header,SplitterWidth=5};
-        split.Panel1.Controls.Add(viewport);
+        split.Panel1.Controls.Add(dual);
         split.Panel2.Controls.Add(drawer);
         live.Controls.Add(split);
 
@@ -426,6 +532,7 @@ public partial class StationForm : Form {
                 if(legacyProc!=null)RefreshLegacy();else RefreshImage();
                 RefreshJointTable(false);
                 RefreshDevicePage(false);
+                RefreshStatusPills();
                 if(++cycles%15==0&&worker!=null)RefreshStats();
             }catch(Exception error){Log("界面刷新异常（已忽略）："+error.Message);UiLog("定时器异常："+error.Message);}
         };
@@ -433,7 +540,38 @@ public partial class StationForm : Form {
         Application.ApplicationExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
         AppDomain.CurrentDomain.ProcessExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
         FormClosing+=(s,e)=>{closing=true;tick.Stop();StopLegacy();StopBlocking();ReleaseSession();ReleaseImage();};
+        LoadDualPane();
         LoadLanguage();
+    }
+    Button StatusButton(string text,int width){
+        var button=new Button{Text=text,Width=width,Height=24,FlatStyle=FlatStyle.Flat,
+            BackColor=Color.FromArgb(24,40,57),ForeColor=Color.FromArgb(206,224,238),
+            Font=new Font("Microsoft YaHei UI",8.5f),Margin=new Padding(6,0,0,0)};
+        button.FlatAppearance.BorderSize=0;
+        return button;
+    }
+    // 状态行：把散在各处（状态栏、设备页、按钮文字）的结论收成四个胶囊，
+    // 操作员不点任何页面就能判断"相机在不在、跑在什么设备、标没标、录没录"。
+    Panel BuildStatusRow(){
+        var host=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(12,21,31)};
+        statusRow=new FlowLayoutPanel{Dock=DockStyle.Left,Width=780,FlowDirection=FlowDirection.LeftToRight,
+            WrapContents=false,Padding=new Padding(10,4,0,0),BackColor=Color.FromArgb(12,21,31)};
+        camBadge.Width=118;execBadge.Width=118;calibBadge.Width=152;recordBadge.Width=110;tempBadge.Width=96;
+        foreach(var badge in new[]{camBadge,execBadge,calibBadge,recordBadge,tempBadge}){
+            badge.Height=24;badge.Margin=new Padding(0,0,8,0);statusRow.Controls.Add(badge);
+        }
+        camBadge.Set("相机 未连接",Theme.BadgeIdle);
+        execBadge.Set("执行 未定",Theme.BadgeIdle);
+        calibBadge.Set("距离·内参 未标定",Theme.BadgeIdle);
+        recordBadge.Set("未录制",Theme.BadgeIdle);
+        tempBadge.Set("温度 --",Theme.BadgeIdle);
+        var right=new FlowLayoutPanel{Dock=DockStyle.Right,Width=134,FlowDirection=FlowDirection.RightToLeft,
+            WrapContents=false,Padding=new Padding(0,4,14,0),BackColor=Color.FromArgb(12,21,31)};
+        dualToggle=StatusButton("双画面 开",108);
+        dualToggle.Click+=(s,e)=>SetDualPane(!dualOpen);
+        right.Controls.Add(dualToggle);
+        host.Controls.Add(statusRow);host.Controls.Add(right);
+        return host;
     }
     // ---------- A-style rail / device page / calibration page ----------
     void BuildRail(){

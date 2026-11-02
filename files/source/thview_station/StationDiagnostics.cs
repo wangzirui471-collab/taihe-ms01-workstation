@@ -194,6 +194,51 @@ public partial class StationForm {
         check("hand_gesture_in_table",()=>handGesture=="比二","got "+handGesture);
         check("overlay_gesture_and_roi",()=>{string value=OverlayText();
             return value.Contains("比二")&&value.Contains("门口 2 人");},OverlayText());
+
+        // 双画面（A 方案的"双排展示"）：IR 与深度/骨骼并排常驻，抽屉收起也照常更新。
+        bool dualDefault=DualPaneVisible();
+        check("dual_pane_default_on",()=>dualDefault,"visible="+dualDefault);
+        SetDualPane(false,false);
+        bool dualCollapsed=!DualPaneVisible();
+        SetDualPane(true,false);
+        check("dual_pane_toggle",()=>dualCollapsed&&DualPaneVisible(),"collapsed="+dualCollapsed);
+        int savedPaneMode=rightPaneMode.SelectedIndex;
+        rightPaneMode.SelectedIndex=1;
+        RefreshSecondPane(true);
+        Application.DoEvents();
+        var secondPane=panePicture.Image as Bitmap;
+        int secondPixels=secondPane==null?0:UiNonBlack(secondPane);
+        check("dual_pane_renders",()=>secondPane!=null&&secondPixels>20,"pixels="+secondPixels);
+        bool savedDrawerState=drawerOpen;
+        SetDrawerOpen(false);Application.DoEvents();
+        RefreshSecondPane(true);
+        var paneAfter=panePicture.Image as Bitmap;
+        int paneAfterPixels=paneAfter==null?0:UiNonBlack(paneAfter);
+        check("dual_pane_survives_drawer",()=>split.Panel2Collapsed&&paneAfterPixels>20,
+            "pixels="+paneAfterPixels+" drawerCollapsed="+split.Panel2Collapsed);
+        SetDrawerOpen(savedDrawerState);
+        rightPaneMode.SelectedIndex=savedPaneMode;
+        // A 方案的状态胶囊与底部信息条：必须真的有内容，不能是四个空壳。
+        RefreshStatusPills(true);
+        check("status_pills_and_info_bar",()=>camBadge.Text.Contains("相机")&&execBadge.Text.Contains("执行")
+            &&calibBadge.Text.Contains("内参")&&recordBadge.Text.Contains("未录制")&&tempBadge.Text.Contains("温度")
+            &&infoBar.Text.Contains("帧")&&infoBar.Text.Contains("推理")
+            &&(infoBar.Text.Contains("标定")||infoBar.Text.Contains("轴向")||infoBar.Text.Contains("三维")||infoBar.Text.Contains("带*")),
+            camBadge.Text+" | "+tempBadge.Text+" | "+infoBar.Text);
+        // 距离与内参都齐时，信息条必须明确写"三维距离可用"，不能含糊其辞。
+        string cfgDir=Path.Combine(root,"config");
+        Directory.CreateDirectory(cfgDir);
+        string intrPath=Path.Combine(cfgDir,"intrinsics.json");
+        bool hadIntrinsics=File.Exists(intrPath);
+        if(!hadIntrinsics)File.WriteAllText(intrPath,
+            "{\"fx\":1500,\"fy\":1500,\"cx\":320,\"cy\":240,\"width\":640,\"height\":480,\"source\":\"known_width\"}");
+        double savedScaleValue=depthScaleM;depthScaleM=0.001;
+        RefreshStatusPills(true);
+        string caliberText=infoBar.Text;
+        depthScaleM=savedScaleValue;
+        if(!hadIntrinsics){try{File.Delete(intrPath);}catch(Exception){}}
+        RefreshStatusPills(true);
+        check("info_bar_caliber_when_calibrated",()=>caliberText.Contains("三维距离可用"),caliberText);
         Application.DoEvents();
         check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
             "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);

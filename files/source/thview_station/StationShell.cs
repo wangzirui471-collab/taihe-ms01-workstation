@@ -128,7 +128,24 @@ public partial class StationForm {
         }catch(Exception){return source;}
     }
     void RefreshRightPaneMode(){
-        if(rightPaneMode.SelectedIndex==1&&depthView.Visible)RefreshSkeletonPane();
+        if(rightPaneMode.SelectedIndex==1&&(depthView.Visible||DualPaneVisible()))RefreshSkeletonPane();
+    }
+    /// <summary>第二块画面（双画面）用的副本：源图仍归抽屉那边管，这里只复制。</summary>
+    void SetSecondPaneImage(Bitmap source){
+        if(!DualPaneVisible())return;
+        Bitmap copy=null;
+        try{if(source!=null)copy=new Bitmap(source);}catch(Exception){}
+        var old=panePicture.Image;
+        panePicture.Image=copy;
+        if(old!=null)old.Dispose();
+    }
+    void RefreshSecondPane(bool force){
+        if(!DualPaneVisible())return;
+        paneCaption.Text=rightPaneMode.SelectedIndex==1
+            ?"骨骼（黑底，同帧）"
+            :"深度图（SDK 原始值）";
+        if(rightPaneMode.SelectedIndex==1)RefreshSkeletonPane();
+        else RefreshDepthPane(force);
     }
     void RefreshSkeletonPane(){
         // Old-style view: black canvas with body/hand skeleton only, no IR.
@@ -151,6 +168,36 @@ public partial class StationForm {
                 g.DrawString("等待骨骼数据…",font,brush,20,20);
         }
         var old=depthPicture.Image;depthPicture.Image=shown;if(old!=null)old.Dispose();
+        SetSecondPaneImage(shown);
+    }
+    /// <summary>抽屉里的"深度图"页与第二块画面共用这一份加载逻辑，别写两遍。</summary>
+    void RefreshDepthPane(bool force){
+        if(legacyDir==null)return;
+        string depthPath=Path.Combine(legacyDir,"latest_depth.png");
+        if(!File.Exists(depthPath)){
+            // Producer deletes the file when the stream stops; do not leave the
+            // last depth frame frozen on either pane.
+            if(depthPicture.Image!=null){var oldDepth=depthPicture.Image;depthPicture.Image=null;oldDepth.Dispose();}
+            if(panePicture.Image!=null){var oldPane=panePicture.Image;panePicture.Image=null;oldPane.Dispose();}
+            lastDepthStamp=DateTime.MinValue;
+            return;
+        }
+        var depthStamp=File.GetLastWriteTimeUtc(depthPath);
+        if(!force&&depthStamp==lastDepthStamp)return;
+        try{
+            byte[] bytes;
+            using(var stream=new FileStream(depthPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+                using(var memory=new MemoryStream()){stream.CopyTo(memory);bytes=memory.ToArray();}
+            }
+            using(var source=new MemoryStream(bytes))
+            using(var loaded=Image.FromStream(source)){
+                var copy=new Bitmap(loaded);var shownDepth=ApplyPaneViews(copy);
+                var oldDepth=depthPicture.Image;
+                depthPicture.Image=shownDepth;if(oldDepth!=null)oldDepth.Dispose();
+                SetSecondPaneImage(shownDepth);
+            }
+            lastDepthStamp=depthStamp;
+        }catch(Exception){}
     }
     void SaveSnapshot(){
         if(picture.Image==null){Log("当前没有可保存的画面");return;}
@@ -442,7 +489,7 @@ public partial class StationForm {
             lastKeypointRead=DateTime.MinValue;lastKeypointStamp=DateTime.MinValue;keypointAgeMs=0;lastInferenceMs=0;
             connect.Enabled=false;disconnect.Enabled=true;role.Enabled=false;remote.Enabled=false;cameraIp.Enabled=false;
             provider.Enabled=false;fps.Enabled=false;token.Enabled=false;execDevice.Enabled=false;
-            backendBadge.Set("后端 本机","#1D6FA5".Length>0?Color.FromArgb(29,111,165):Theme.Accent);
+            backendBadge.Set("后端 本机",Color.FromArgb(29,111,165));
             state.Text="旧版后端启动中……\n相机取流后显示骨骼与手指。";
             Log("启动旧版后端："+python);
         }catch(Exception error){legacyProc=null;UiLog("本机识别失败："+error);Log(error.Message);MessageBox.Show(error.Message,"本机识别");}
@@ -475,6 +522,7 @@ public partial class StationForm {
         fpsBadge.Set("-- fps",Color.FromArgb(120,132,144));
         state.Text="已断开";picture.Image=null;
         if(depthPicture.Image!=null){var oldDepth=depthPicture.Image;depthPicture.Image=null;oldDepth.Dispose();}
+        if(panePicture.Image!=null){var oldPane=panePicture.Image;panePicture.Image=null;oldPane.Dispose();}
         lastDepthStamp=DateTime.MinValue;lastKeypointStamp=DateTime.MinValue;
         hudLeft.Text="等待连接";hudRight.Text="";
     }
@@ -806,6 +854,46 @@ public partial class StationForm {
         }
         return string.Join(" · ",parts.ToArray());
     }
+    // 顶部状态胶囊：只在有变化时重画，400 ms 一次足够，别每帧刷四个 Badge。
+    void RefreshStatusPills(){RefreshStatusPills(false);}
+    void RefreshStatusPills(bool force){
+        if(camBadge==null)return;
+        var now=DateTime.UtcNow;
+        if(!force&&(now-lastStatusAt).TotalMilliseconds<400)return;
+        lastStatusAt=now;
+        bool live=legacyProc!=null||worker!=null;
+        camBadge.Set(live?"相机 已连接":"相机 未连接",live?Theme.BadgeOk:Theme.BadgeIdle);
+        string exec=device.Text??"";
+        int cut=exec.IndexOf('\n');
+        if(cut>0)exec=exec.Substring(0,cut);
+        exec=exec.Replace("执行设备：","").Trim();
+        if(exec.Length==0)exec="未定";
+        if(exec.Length>13)exec=exec.Substring(0,13);
+        execBadge.Set("执行 "+exec,live?Theme.BadgeOk:Theme.BadgeIdle);
+        // 距离与内参分开报：只标了距离就说"内参缺"，否则三维距离会被误读成已有。
+        bool hasIntrinsics=false;
+        try{hasIntrinsics=File.Exists(Path.Combine(root,"config","intrinsics.json"));}catch(Exception){}
+        bool hasRange=depthScaleM>0;
+        string calib=hasRange&&hasIntrinsics?"距离·内参 已标定"
+            :hasRange?"距离已标定 · 内参缺"
+            :hasIntrinsics?"内参已标定 · 距离缺"
+            :"距离·内参 未标定";
+        calibBadge.Set(calib,(hasRange&&hasIntrinsics)?Theme.BadgeOk:Theme.BadgeIdle);
+        bool recording=recordWanted&&legacyProc!=null;
+        recordBadge.Set(recording?"● 录制中":"未录制",recording?Color.FromArgb(150,42,48):Theme.BadgeIdle);
+        // 传感器温度是 SDK 寄存器 0x33C8 的值（变量里已带单位），读不到就 --，
+        // 不用 CPU/GPU 温度冒充。
+        string temp=string.IsNullOrEmpty(sensorTemperature)?"--":sensorTemperature;
+        if(tempBadge!=null)tempBadge.Set("温度 "+temp,temp=="--"?Theme.BadgeIdle:Theme.BadgeOk);
+        // 底部信息条：这一帧是谁、多久以前、花了多久算出来、距离什么口径。
+        // 字数按 330 px 窄画面算过（第一版写全称被截断），详细口径看状态胶囊。
+        string caliber=hasRange&&hasIntrinsics?"三维距离可用"
+            :hasRange?"仅轴向差"
+            :hasIntrinsics?"深度带*"
+            :"未标定";
+        if(infoBar!=null)infoBar.Text="帧"+lastProcessed+" · 骨骼"+Math.Round(keypointAgeMs)+"ms · 推理"
+            +Math.Round(lastInferenceMs)+"ms · "+caliber;
+    }
     void RefreshLegacy(){
         if(legacyProc==null||legacyDir==null)return;
         if(legacyProc.HasExited){
@@ -854,7 +942,7 @@ public partial class StationForm {
                             if(stale||manifestSequence==keySequence){
                                 if(RenderPreview(preview,paired)){
                                     lastKeypoints=paired;
-                                    if(rightPaneMode.SelectedIndex==1&&depthView.Visible)RefreshSkeletonPane();
+                                    if(rightPaneMode.SelectedIndex==1&&(depthView.Visible||DualPaneVisible()))RefreshSkeletonPane();
                                     lastLegacyStamp=stamp;lastVersion++;
                                     if(legacyRetries!=0){legacyRetries=0;UiLog("相机已恢复，重试计数清零");}
                                     NotePreview();
@@ -872,32 +960,7 @@ public partial class StationForm {
                     lastLegacyStamp=stamp;lastVersion++;NotePreview();
                 }
             }
-            if(rightPaneMode.SelectedIndex==0&&depthView.Visible){
-            string depthPath=Path.Combine(legacyDir,"latest_depth.png");
-            if(File.Exists(depthPath)){
-                var depthStamp=File.GetLastWriteTimeUtc(depthPath);
-                if(depthStamp!=lastDepthStamp){
-                    try{
-                        byte[] bytes;
-                        using(var stream=new FileStream(depthPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
-                            using(var memory=new MemoryStream()){stream.CopyTo(memory);bytes=memory.ToArray();}
-                        }
-                        using(var source=new MemoryStream(bytes))
-                        using(var loaded=Image.FromStream(source)){
-                            var copy=new Bitmap(loaded);var shownDepth=ApplyPaneViews(copy);
-                            var oldDepth=depthPicture.Image;
-                            depthPicture.Image=shownDepth;if(oldDepth!=null)oldDepth.Dispose();
-                        }
-                        lastDepthStamp=depthStamp;
-                    }catch(Exception){}
-                }
-            }else if(depthPicture.Image!=null){
-                // Producer deletes the file when the stream stops; do not leave
-                // the last depth frame frozen on screen.
-                var oldDepth=depthPicture.Image;depthPicture.Image=null;oldDepth.Dispose();
-                lastDepthStamp=DateTime.MinValue;
-            }
-            }
+            if(rightPaneMode.SelectedIndex==0&&(depthView.Visible||DualPaneVisible()))RefreshDepthPane(false);
             string keypoints=Path.Combine(legacyDir,"latest_keypoints.json");
             string keypointsText=null;DateTime keypointsStamp=DateTime.MinValue;
             if(File.Exists(keypoints)){
@@ -952,7 +1015,7 @@ public partial class StationForm {
                 }
                 legacyBody=body;legacyHands=hands;legacyFingers=fingers;legacyPeople=people;
                 bodyBadge.Set("骨骼 "+body+"/33",body>=8?Theme.BadgeOk:Theme.Warn);
-                backendBadge.Set("后端 本机 · "+sensorTemperature,Color.FromArgb(29,111,165));
+                backendBadge.Set("后端 本机",Color.FromArgb(29,111,165));
                 hudLeft.Text=useChinese
                     ?("人数 "+people+"  ·  骨骼 "+body+"/33  ·  置信度 "+meanConf.ToString("0.00")+"  ·  手指 "+hands+" 手 / "+fingers+" 点")
                     :("Body "+body+"/33  |  conf "+meanConf.ToString("0.00")+"  |  hands "+hands+" / "+fingers+" pts");

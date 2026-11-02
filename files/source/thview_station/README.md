@@ -71,7 +71,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\source\thview_station\
 - 编码在独立线程，实时链路只多一次数组拷贝；磁盘跟不上时丢帧并记 `dropped`，不拖慢画面。
 - 上限：单次 600 秒 / 单会话 4 GB，自动停止并写 `stop_reason`。程序不自动删除旧会话。
 - 会话自检：`files\app\StationUI.exe --replay-check <会话目录>` 写 `replay_check.json`；Python 侧另有 `app\thview_station\replay_check.py <会话目录>`。
-- 本轮实测：界面自检 75 项（含 9 项回放断言）全通过；录制单测 10 项通过；真实推理链路录出的会话被 Python 与 C# 双向读通，含 zlib 深度与 JPEG IR。未验：连续有人场景下的长时录制稳定性、真实码率下的体积与上限到达时间。
+
 
 ## 两点距离、关节角度、手势、ROI
 
@@ -79,7 +79,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\source\thview_station\
 - **手势**：`gesture.py`，用已有 21 点做几何判定（张开/握拳/比一/比二/比三/比四/OK/捏取），不加模型、不占帧率；边界情况判"不确定"而不是硬猜；只有 2D 点，不判断手指朝向。
 - **ROI 计数**：`roi_counter.py`，读 `files\config\roi.json`（归一化多边形），连续 N 帧在框内才算进入，人消失后等宽限时间才记离开，事件写 `files\outputs\roi_events.jsonl`。**画框界面还没做**，目前只能写配置。
 - 界面落点：关节表第 5 列「角度 / 手势」、画面右上角摘要（手势 + ROI 人数）、导出 CSV 增加角度列。
-- 本轮实测：界面自检 79 项（含 4 项角度/手势/ROI 断言）全通过；Python 单测 106 项通过（几何 17 / 手势 15 / ROI 16 为新增）。**未验**：真人手势准确率、真实标定板的内参精度、真实人员进出计数。
+- 累计实测（2026-11-02）：界面自检 **85 项**全通过（回放 9 / 角度·手势·ROI 4 / 双画面·状态胶囊 6）；Python 单测 **106 项**通过；录制会话被 Python 与 C# 双向读通；真实相机 142 帧 / 推理 57 ms 跑通双画面。**未验**：长时录制稳定性、真人手势准确率、真实标定板精度、有人进出的事件时序。
 
 ## 程序内人工标注与数据库
 

@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parent
 if os.name == 'nt':
     deps = ROOT / ('pose-win-deps' if sys.version_info[:2] == (3, 13) else 'detail-win-deps')
     sys.path.insert(0, str(deps))
+# 自己的模块（gpu_runtime、annotation_db …）在 thview_station 目录。正常由启动脚本
+# 通过 PYTHONPATH 指过来；但环境块里有大小写重复变量时 PYTHONPATH 设不上，现场就会
+# 报 No module named 'gpu_runtime'。这里显式补上，不再依赖外部环境。
+sys.path.insert(0, str(ROOT / 'thview_station'))
 os.environ.setdefault('MPLCONFIGDIR', str(ROOT / 'mpl-cache'))
 import cv2
 import mediapipe as mp

@@ -56,7 +56,43 @@ static class Program {
         }catch(Exception){}
         return ok?0:1;
     }
+    /// <summary>
+    /// 清掉环境块里大小写重复的变量（HTTPS_PROXY / https_proxy 这类）。
+    /// ProcessStartInfo 的环境字典大小写不敏感，一旦存在重复键，任何
+    /// EnvironmentVariables 赋值都会抛"已添加项"，于是子进程拿不到 PYTHONPATH，
+    /// Python 侧报 No module named 'gpu_runtime'（现场真跑出来过）。启动时先消毒。
+    /// </summary>
+    static void SanitizeEnvironmentDuplicates(){
+        try{
+            var entries=new List<string[]>();
+            foreach(System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+                entries.Add(new string[]{Convert.ToString(entry.Key),Convert.ToString(entry.Value)});
+            var groups=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var keep=new List<string[]>();
+            var extra=new List<string[]>();
+            foreach(var item in entries){
+                string first;
+                if(groups.TryGetValue(item[0],out first))extra.Add(item);
+                else{groups.Add(item[0],item[0]);keep.Add(item);}
+            }
+            if(extra.Count==0)return;
+            var dropped=new StringBuilder();
+            foreach(var item in extra){
+                dropped.Append(item[0]).Append('=').Append(item[1]).Append("; ");
+                Environment.SetEnvironmentVariable(item[0],null);
+            }
+            // SetEnvironmentVariable 大小写不敏感，可能把同组的保留项一起删掉；写回保留项。
+            foreach(var item in keep)Environment.SetEnvironmentVariable(item[0],item[1]);
+            try{
+                string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","outputs");
+                Directory.CreateDirectory(folder);
+                File.AppendAllText(Path.Combine(folder,"station_ui.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")+" [env] 已移除大小写重复变量："+dropped+Environment.NewLine);
+            }catch(Exception){}
+        }catch(Exception){}
+    }
     [STAThread] static int Main(string[] args){
+        SanitizeEnvironmentDuplicates();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         string root;
