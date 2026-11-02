@@ -67,6 +67,29 @@ sealed class LauncherJob : IDisposable {
 // Small launcher only. Python, models and SDK files live beside it in files/.
 static class PortableLauncher {
     static string Quote(string value) { return "\""+value.Replace("\"","\\\"")+"\""; }
+    // 环境块里同时存在 HTTPS_PROXY 与 https_proxy 时，ProcessStartInfo.EnvironmentVariables
+    // 一构造就抛"已添加项"；TrySetEnv 吞掉异常后子进程会拿到**残缺的环境**（缺 SystemRoot/PATH），
+    // 于是 System.Web.Extensions 加载失败：HRESULT 0x8009001D（加密提供程序 DLL 未能初始化）。
+    // 现场踩过：MS01.exe 起 StationUI 必崩，直接双击 StationUI.exe 却正常。启动器先消毒。
+    static void SanitizeEnvironmentDuplicates(){
+        try{
+            var entries=new List<string[]>();
+            foreach(System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+                entries.Add(new string[]{Convert.ToString(entry.Key),Convert.ToString(entry.Value)});
+            var groups=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var keep=new List<string[]>();
+            var extra=new List<string[]>();
+            foreach(var item in entries){
+                string first;
+                if(groups.TryGetValue(item[0],out first))extra.Add(item);
+                else{groups.Add(item[0],item[0]);keep.Add(item);}
+            }
+            if(extra.Count==0)return;
+            foreach(var item in extra)Environment.SetEnvironmentVariable(item[0],null);
+            // SetEnvironmentVariable 大小写不敏感，可能把同组保留项一起删掉；写回保留项。
+            foreach(var item in keep)Environment.SetEnvironmentVariable(item[0],item[1]);
+        }catch(Exception){}
+    }
     static void TrySetEnv(ProcessStartInfo start,string name,string value){
         try{start.EnvironmentVariables[name]=value;}catch(ArgumentException){}
     }
@@ -74,6 +97,7 @@ static class PortableLauncher {
         try{start.EnvironmentVariables.Remove(name);}catch(ArgumentException){}
     }
     [STAThread] static int Main(string[] args) {
+        SanitizeEnvironmentDuplicates();
         string logPath=null;
         bool quiet=Array.IndexOf(args,"--no-dialog")>=0;
         try {
