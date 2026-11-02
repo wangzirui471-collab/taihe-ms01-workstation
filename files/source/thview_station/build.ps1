@@ -15,7 +15,7 @@ $uiPath=Join-Path $buildFolder 'StationUI.build.exe'
 $exePath=Join-Path $Output 'MS01_Workstation.exe'
 $utf8=New-Object Text.UTF8Encoding($false)
 $compiler='C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$uiNames=@('StationLayout.cs','StationConnection.cs','StationProjectFiles.cs','StationPreview.cs','StationDiagnostics.cs','StationProgram.cs','StationShell.cs','StationReplay.cs','ProcessJob.cs','StationRenderer.cs','StationAnnotator.cs')
+$uiNames=@('StationLayout.cs','StationConnection.cs','StationProjectFiles.cs','StationPreview.cs','StationDiagnostics.cs','StationProgram.cs','StationShell.cs','StationRoi.cs','StationReplay.cs','ProcessJob.cs','StationRenderer.cs','StationAnnotator.cs')
 $uiSources=@($uiNames|ForEach-Object {Join-Path $PSScriptRoot $_})
 & $compiler /nologo /target:winexe /platform:x64 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Management.dll ('/win32manifest:'+(Join-Path $PSScriptRoot 'StationUI.manifest')) ('/out:'+$uiPath) @uiSources
 if($LASTEXITCODE -ne 0){throw 'Front-end compilation failed'}

@@ -861,6 +861,13 @@ def main():
             print('ROI_LOG_FAILED '+str(error), flush=True)
     else:
         print(f'ROI_ABSENT ({roi_path}): 不做区域计数', flush=True)
+    # ROI 热重载：C# 端把画好的区域写到 config/roi.json 后，这里 0.5s 内重新载入，
+    # 不重启发识别进程即可让计数生效（待办4 的 ROI 画框界面依赖它）。
+    roi_mtime=None
+    roi_reload_at=0.0
+    if roi is not None and Path(roi_path).is_file():
+        try:roi_mtime=Path(roi_path).stat().st_mtime
+        except OSError:roi_mtime=None
     try:
         if args.native_capture:
             if os.name != 'nt' or args.capture or args.shared_frame:
@@ -1284,6 +1291,25 @@ def main():
                             angles_by_id[pid] = pose_metrics.joint_angles(points, intrinsics)
                     except Exception as error:
                         print('ANGLES_FAILED '+str(error), flush=True)
+                # ROI 热重载：按 mtime 轮询 config/roi.json，变化时重载 RoiCounter，
+                # 使得 C# 端刚画好的区域立刻参与计数。
+                _roi_now=time.monotonic()
+                if _roi_now>=roi_reload_at:
+                    roi_reload_at=_roi_now+0.5
+                    try:
+                        if Path(roi_path).is_file():
+                            _mt=Path(roi_path).stat().st_mtime
+                            if _mt!=roi_mtime:
+                                roi_mtime=_mt
+                                _loaded=roi_counter.RoiCounter.load(roi_path)
+                                if _loaded is not None:
+                                    roi=_loaded
+                                    print(f'ROI_RELOADED regions={[r.name for r in roi.regions]}',flush=True)
+                        elif roi is not None:
+                            roi=None;roi_mtime=None
+                            print('ROI_CLEARED',flush=True)
+                    except Exception as error:
+                        print('ROI_RELOAD_FAILED '+str(error),flush=True)
                 roi_result = None
                 if roi is not None:
                     try:

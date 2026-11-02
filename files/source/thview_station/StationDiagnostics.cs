@@ -557,6 +557,26 @@ public partial class StationForm {
         replayIndex=-1;
         replayRoot=savedReplayRoot;
 
+        // ROI 编辑（待办4 收尾）：进入编辑、程序化写入两个区域并保存，验证 JSON 可被
+        // roi_counter 解析；然后退出编辑。不依赖相机。
+        ToggleRoiEdit();Application.DoEvents();
+        check("roi_editor_enter",()=>roiEditing&&roiPanel!=null&&roiPanel.Visible,roiPanel==null?"no panel":"visible="+roiPanel.Visible);
+        var roiR1=new RoiRegion{Name="门口",Closed=true,Points=new List<PointF>{new PointF(0.1f,0.1f),new PointF(0.4f,0.1f),new PointF(0.4f,0.4f),new PointF(0.1f,0.4f)}};
+        var roiR2=new RoiRegion{Name="出口",Closed=true,Points=new List<PointF>{new PointF(0.6f,0.5f),new PointF(0.9f,0.5f),new PointF(0.9f,0.8f),new PointF(0.6f,0.8f)}};
+        picture.SetRoiRegions(new List<RoiRegion>{roiR1,roiR2});
+        RoiSave();Application.DoEvents();
+        bool roiJsonOk=false;
+        try{
+            var rd=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(RoiConfigPath(),Encoding.UTF8));
+            object rv;
+            if(rd.TryGetValue("regions",out rv)&&rv is System.Collections.IEnumerable){
+                var en=(System.Collections.IEnumerable)rv;
+                int c=0;foreach(var x in en)c++;roiJsonOk=c==2;
+            }
+        }catch(Exception){}
+        check("roi_save_json",()=>roiJsonOk,"");
+        ToggleRoiEdit();Application.DoEvents();
+        check("roi_editor_exit",()=>!roiEditing&&roiPanel!=null&&!roiPanel.Visible,"");
         bool passed=checks.TrueForAll(item=>Convert.ToBoolean(item["ok"]));
         File.WriteAllText(Path.Combine(directory,"ui_autotest.json"),
             json.Serialize(new Dictionary<string,object>{{"passed",passed},{"checks",checks},

@@ -37,6 +37,12 @@ public static class Theme {
 // so the picture does not shimmer between frames.
 public class LiveImageBox : PictureBox {
     PointF? highlight;
+    // ROI 编辑叠加：已提交区域、正在画的草稿、橡皮筋预览点、选中态。
+    List<RoiRegion> roiRegions;
+    RoiRegion roiDraft;
+    RoiRegion roiSelected;
+    PointF? roiRubber;
+    bool roiEditMode;
     public LiveImageBox(){
         SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|
                  ControlStyles.UserPaint|ControlStyles.ResizeRedraw,true);
@@ -80,6 +86,92 @@ public class LiveImageBox : PictureBox {
                 g.DrawLine(cross,x,y-r*1.7f,x,y+r*1.7f);
             }
         }
+        DrawRoi(g);
+    }
+    // 在 letterbox 后的图像矩形内绘制 ROI 区域、草稿与选中高亮，坐标与
+    // TryImagePoint 完全对称（同一 Fit 矩形），画出来和鼠标命中的位置一致。
+    void DrawRoi(Graphics g){
+        if(roiRegions==null&&roiDraft==null)return;
+        var image=Image;if(image==null)return;
+        var box=Fit(image.Width,image.Height,ClientRectangle);
+        if(box.IsEmpty)return;
+        if(roiRegions!=null){
+            foreach(var r in roiRegions){
+                if(r.Points.Count<2)continue;
+                var pts=r.Points.ConvertAll(p=>new PointF(box.X+p.X*box.Width,box.Y+p.Y*box.Height));
+                bool sel=(r==roiSelected);
+                Color stroke=sel?Color.FromArgb(230,162,60):Color.FromArgb(45,140,255);
+                if(r.Closed&&r.Points.Count>=3){
+                    using(var brush=new SolidBrush(Color.FromArgb(sel?60:34,stroke.R,stroke.G,stroke.B)))g.FillPolygon(brush,pts.ToArray());
+                }
+                using(var pen=new Pen(stroke,sel?2.5f:1.8f))
+                    if(r.Closed)g.DrawPolygon(pen,pts.ToArray());else g.DrawLines(pen,pts.ToArray());
+                using(var hb=new SolidBrush(stroke))
+                    foreach(var p in pts)g.FillRectangle(hb,p.X-3,p.Y-3,6,6);
+                if(r.Points.Count>0){
+                    var c=pts[0];
+                    using(var font=new Font("Microsoft YaHei UI",9f,FontStyle.Bold))
+                    using(var tb=new SolidBrush(Color.FromArgb(235,245,255)))
+                    using(var bg=new SolidBrush(Color.FromArgb(150,0,0,0))){
+                        var s=g.MeasureString(r.Name,font);
+                        g.FillRectangle(bg,c.X,c.Y-s.Height-4,s.Width+6,s.Height+4);
+                        g.DrawString(r.Name,font,tb,c.X+3,c.Y-s.Height-2);
+                    }
+                }
+            }
+        }
+        if(roiDraft!=null&&roiDraft.Points.Count>0){
+            var pts=roiDraft.Points.ConvertAll(p=>new PointF(box.X+p.X*box.Width,box.Y+p.Y*box.Height));
+            using(var pen=new Pen(Color.FromArgb(120,255,170),1.6f){DashStyle=DashStyle.Dash})
+                if(roiDraft.Points.Count>=3)g.DrawPolygon(pen,pts.ToArray());else g.DrawLines(pen,pts.ToArray());
+            if(roiRubber.HasValue){
+                var rp=new PointF(box.X+roiRubber.Value.X*box.Width,box.Y+roiRubber.Value.Y*box.Height);
+                using(var lpen=new Pen(Color.FromArgb(120,255,170),1.2f))g.DrawLine(lpen,pts[pts.Count-1],rp);
+                using(var hb=new SolidBrush(Color.FromArgb(120,255,170)))g.FillRectangle(hb,rp.X-3,rp.Y-3,6,6);
+            }
+            using(var hb=new SolidBrush(Color.FromArgb(120,255,170)))
+                foreach(var p in pts)g.FillRectangle(hb,p.X-3,p.Y-3,6,6);
+        }
+    }
+    public void SetRoiRegions(List<RoiRegion> regions){roiRegions=regions;Invalidate();}
+    public List<RoiRegion> GetRoiRegions(){return roiRegions;}
+    public void SetRoiDraft(RoiRegion draft){roiDraft=draft;Invalidate();}
+    public RoiRegion GetRoiDraft(){return roiDraft;}
+    public void SetRoiRubber(PointF? p){roiRubber=p;Invalidate();}
+    public void SetRoiEditMode(bool on){roiEditMode=on;Invalidate();}
+    public void SetRoiSelected(RoiRegion sel){roiSelected=sel;Invalidate();}
+    public bool TryRoiNormalized(Point client,out PointF normalized){return TryImagePoint(client,out normalized);}
+    public PointF RoiNormalizedToClient(PointF n){
+        var image=Image;if(image==null)return PointF.Empty;
+        var box=Fit(image.Width,image.Height,ClientRectangle);
+        if(box.IsEmpty)return PointF.Empty;
+        return new PointF(box.X+n.X*box.Width,box.Y+n.Y*box.Height);
+    }
+    public bool RoiVertexAt(Point client,float tol,out RoiRegion region,out int index){
+        region=null;index=-1;
+        if(roiRegions==null)return false;
+        foreach(var r in roiRegions){
+            for(int i=0;i<r.Points.Count;i++){
+                PointF c=RoiNormalizedToClient(r.Points[i]);
+                if(Math.Abs(c.X-client.X)<=tol&&Math.Abs(c.Y-client.Y)<=tol){region=r;index=i;return true;}
+            }
+        }
+        return false;
+    }
+    public bool RoiRegionAt(Point client,out RoiRegion region){
+        region=null;if(roiRegions==null)return false;
+        PointF n;if(!TryImagePoint(client,out n))return false;
+        foreach(var r in roiRegions){if(PointInPolygon(r.Points,n)){region=r;return true;}}
+        return false;
+    }
+    static bool PointInPolygon(List<PointF> pts,PointF p){
+        if(pts==null||pts.Count<3)return false;
+        bool inside=false;int n=pts.Count;
+        for(int i=0,j=n-1;i<n;j=i++){
+            double xi=pts[i].X,yi=pts[i].Y,xj=pts[j].X,yj=pts[j].Y;
+            if(((yi>p.Y)!=(yj>p.Y))&&(p.X<(xj-xi)*(p.Y-yi)/(yj-yi)+xi))inside=!inside;
+        }
+        return inside;
     }
 }
 

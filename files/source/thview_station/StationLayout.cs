@@ -394,6 +394,9 @@ public partial class StationForm : Form {
             else if(e.Control&&e.KeyCode==Keys.L){ShowLogWindow();e.Handled=true;}
             else if(e.KeyCode==Keys.F1){ShowDiagnostics();e.Handled=true;}
             else if(e.KeyCode==Keys.Space&&tabs.SelectedIndex==ReplayTab){ToggleReplay();e.Handled=true;}
+            else if(e.KeyCode==Keys.Enter&&roiEditing){if(roiDrawMode=="poly"&&roiDraft!=null&&roiDraft.Points.Count>=3)CommitDraft();e.Handled=true;}
+            else if(e.KeyCode==Keys.Escape&&roiEditing){roiDraft=null;picture.SetRoiDraft(null);picture.SetRoiRubber(null);e.Handled=true;}
+            else if(e.KeyCode==Keys.Delete&&roiEditing){RoiDeleteSelected();e.Handled=true;}
         };
         var top=new TableLayoutPanel{Dock=DockStyle.Top,ColumnCount=1,RowCount=3,Height=112};
         top.RowStyles.Add(new RowStyle(SizeType.Absolute,48));top.RowStyles.Add(new RowStyle(SizeType.Absolute,30));
@@ -445,7 +448,7 @@ public partial class StationForm : Form {
         probeLabel.Text="";probeLabel.AutoSize=true;probeLabel.Visible=false;probeLabel.BackColor=Color.FromArgb(160,0,0,0);
         probeLabel.ForeColor=Color.FromArgb(255,236,120);probeLabel.Font=new Font("Consolas",9f);
         viewport.Controls.Add(probeLabel);
-        picture.MouseMove+=(s,e)=>UpdateDepthProbe(e.Location);
+        picture.MouseMove+=(s,e)=>{if(roiEditing)RoiMouseMove(e);else UpdateDepthProbe(e.Location);};
         picture.MouseLeave+=(s,e)=>{probeLabel.Visible=false;};
         viewport.Resize+=(s,e)=>PositionHud();viewport.Layout+=(s,e)=>PositionHud();
         viewport.Controls.SetChildIndex(hudLeft,0);viewport.Controls.SetChildIndex(hudRight,0);
@@ -556,6 +559,7 @@ public partial class StationForm : Form {
                 RefreshJointTable(false);
                 RefreshDevicePage(false);
                 RefreshStatusPills();
+                if(roiEditing)RefreshRoiEditor();
                 if(++cycles%15==0&&worker!=null)RefreshStats();
             }catch(Exception error){Log("界面刷新异常（已忽略）："+error.Message);UiLog("定时器异常："+error.Message);}
         };
@@ -564,6 +568,7 @@ public partial class StationForm : Form {
         AppDomain.CurrentDomain.ProcessExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
         FormClosing+=(s,e)=>{closing=true;tick.Stop();StopLegacy();StopBlocking();ReleaseSession();ReleaseImage();};
         LoadDualPane();
+        BuildRoiEditor();
         LoadLanguage();
     }
     Button StatusButton(string text,int width){
@@ -789,6 +794,7 @@ public partial class StationForm : Form {
     void PositionHud(){
         hudLeft.Location=new Point(14,10);
         hudRight.Location=new Point(Math.Max(14,viewport.ClientSize.Width-hudRight.Width-18),10);
+        if(roiPanel!=null&&roiPanel.Visible)roiPanel.Location=new Point(8,viewport.ClientSize.Height-roiPanel.Height-26);
     }
     public void StartLocal(){if(legacyProc==null)StartLegacy();}
     void ShowLogWindow(){
