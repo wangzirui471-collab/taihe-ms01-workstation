@@ -239,6 +239,25 @@ public partial class StationForm {
         if(!hadIntrinsics){try{File.Delete(intrPath);}catch(Exception){}}
         RefreshStatusPills(true);
         check("info_bar_caliber_when_calibrated",()=>caliberText.Contains("三维距离可用"),caliberText);
+
+        // 本轮修复的回归保护：全屏布局、右侧面板可见性、视图切换入口。
+        // 1) 第二画面标题栏必须带"深度图/骨骼（黑底）"切换器，且与右抽屉的状态同步。
+        bool paneModeSynced=paneMode.Items.Count==2&&paneMode.SelectedIndex==rightPaneMode.SelectedIndex;
+        paneMode.SelectedIndex=rightPaneMode.SelectedIndex==0?1:0;
+        bool paneModeDrives=rightPaneMode.SelectedIndex==paneMode.SelectedIndex;
+        paneMode.SelectedIndex=rightPaneMode.SelectedIndex==0?1:0;
+        check("pane_mode_selector",()=>paneModeSynced&&paneModeDrives,
+            "items="+paneMode.Items.Count+" synced="+paneModeSynced+" drives="+paneModeDrives);
+        // 2) 收起/展开按钮不许长在抽屉里：抽屉收起后按钮也消失，就再也没有入口了。
+        bool toggleOutsideDrawer=true;
+        for(Control parent=toggleDrawer;parent!=null;parent=parent.Parent)if(parent==drawer){toggleOutsideDrawer=false;break;}
+        check("drawer_toggle_outside_drawer",()=>toggleOutsideDrawer&&!toggleDrawer.IsDisposed,"insideDrawer="+(!toggleOutsideDrawer));
+        // 3) 窗口变化后两条分隔条必须仍在合法范围：右抽屉≥280、第二画面≥180，
+        //    否则 IR 会被挤成窄条、右侧面板被挤出可视区。
+        int drawerWidth=split.Width-split.SplitterDistance-split.SplitterWidth;
+        int paneWidth=dual.Width-dual.SplitterDistance-dual.SplitterWidth;
+        check("split_right_panels_sized",()=>drawerWidth>=280&&paneWidth>=180,
+            "drawer="+drawerWidth+" pane="+paneWidth);
         Application.DoEvents();
         check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
             "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);

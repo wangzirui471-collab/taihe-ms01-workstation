@@ -48,27 +48,34 @@ public partial class StationForm : Form {
         LayoutSplits();
         FitHeader();
     }
-    // 两条分隔条的默认占比：右抽屉约 470 px；双画面开着时抽屉让出位置，
-    // 否则 IR 只剩 250 px 宽，谁都看不清。两条都能手动拖，这里只是默认值。
+    // 两条分隔条的宽度：右抽屉 380（双画面开）/470（关），第二画面 230，IR 铺满剩余。
+    // 窗口变化时按这几个像素值重算，简单可预测 —— 用 SplitContainer.FixedPanel 或
+    // 记忆拖动位置都会和程序设 SplitterDistance 打架（实测 IR 会被挤成 255 px 窄条）。
+    // 防重入：改 SplitterDistance 会触发 Resize→LayoutSplits，不挡住会递归。
+    bool layingOut=false;
     void LayoutSplits(){
-        if(split!=null&&split.Width>700){
-            try{
+        if(layingOut)return;
+        layingOut=true;
+        try{
+            if(split!=null&&split.Width>700){
                 split.Panel1MinSize=Math.Min(340,split.Width-300);
                 split.Panel2MinSize=Math.Min(280,split.Width-360);
-                int want=split.Width-split.SplitterWidth-(DualPaneVisible()?380:470);
+                int panel2=DualPaneVisible()?380:470;
+                int want=split.Width-split.SplitterWidth-panel2;
                 if(want>=split.Panel1MinSize)split.SplitterDistance=want;
-            }catch(Exception){}
-        }
-        if(dual!=null&&dual.Width>440&&!dual.Panel2Collapsed){
-            try{
+                // 不刷新布局的话 dual.Width 滞后一步（还停在旧宽度），第二步算出来的
+                // SplitterDistance 就是错的 —— 最大化后 IR 被挤成窄条就是这么来的。
+                split.PerformLayout();
+            }
+            if(dual!=null&&dual.Width>440&&!dual.Panel2Collapsed){
                 dual.Panel1MinSize=Math.Min(260,dual.Width-220);
                 dual.Panel2MinSize=Math.Min(180,dual.Width-300);
-                int want=dual.Width*3/5;
+                int want=dual.Width-dual.SplitterWidth-230;
                 if(want<dual.Panel1MinSize)want=dual.Panel1MinSize;
                 int limit=dual.Width-dual.Panel2MinSize-dual.SplitterWidth;
                 if(want<=limit)dual.SplitterDistance=want;
-            }catch(Exception){}
-        }
+            }
+        }finally{layingOut=false;}
     }
     void FitHeader(){
         if(badges==null)return;
@@ -113,10 +120,8 @@ public partial class StationForm : Form {
         tabSkeleton=DrawerTab("黑底骨骼",92);tabSkeleton.Location=new Point(186,4);
         tabLog=DrawerTab("日志",62);tabLog.Location=new Point(282,4);
         var exportCsv=DrawerTab("导出本帧数据",118);exportCsv.Location=new Point(6,31);
-        toggleDrawer=DrawerTab("收起 ▶",96);toggleDrawer.Location=new Point(128,31);
-        // 录制放在这里而不是菜单里：回放页的数据就来自这一次点击，操作员必须
-        // 一眼看到"现在到底在不在录"。
-        recordToggle=DrawerTab("● 开始录制",112);recordToggle.Location=new Point(228,31);
+        // 收起/展开按钮在顶部状态行（BuildStatusRow 创建），这里只挂事件。
+        recordToggle=DrawerTab("● 开始录制",112);recordToggle.Location=new Point(128,31);
         tabJoint.Click+=(s,e)=>ShowDrawerTab(0);
         tabDepth.Click+=(s,e)=>ShowDrawerTab(1);
         tabSkeleton.Click+=(s,e)=>ShowDrawerTab(2);
@@ -125,7 +130,7 @@ public partial class StationForm : Form {
         toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
         recordToggle.Click+=(s,e)=>ToggleRecording();
         head.Controls.Add(tabJoint);head.Controls.Add(tabDepth);head.Controls.Add(tabSkeleton);head.Controls.Add(tabLog);
-        head.Controls.Add(exportCsv);head.Controls.Add(toggleDrawer);head.Controls.Add(recordToggle);
+        head.Controls.Add(exportCsv);head.Controls.Add(recordToggle);
         head.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
 
         drawerBody=new Panel{Dock=DockStyle.Fill};
@@ -162,12 +167,10 @@ public partial class StationForm : Form {
 
         drawerBody.Controls.Add(jointPanel);drawerBody.Controls.Add(depthView);drawerBody.Controls.Add(drawerLog);
         drawer.Controls.Add(drawerBody);drawer.Controls.Add(head);
-        int startTab=0;
-        try{
-            string saved=File.ReadAllText(Path.Combine(root,"config","right_pane.txt")).Trim();
-            if(saved=="depth")startTab=1;else if(saved=="skeleton")startTab=2;
-        }catch(Exception){}
-        ShowDrawerTab(startTab);
+        // 启动时停在"关节数据"（数据表）：深度/黑底骨骼由第二画面的下拉切换，
+        // 不再从 right_pane.txt 恢复页签 —— 那个文件只管深度/骨骼模式，
+        // 拿它当页签记忆会让启动时抽屉停在黑底视图，用户找不到数据表。
+        ShowDrawerTab(0);
     }
     void ShowDrawerTab(int index){
         drawerTab=index;
@@ -268,6 +271,7 @@ public partial class StationForm : Form {
     readonly ViewportPanel depthView=new ViewportPanel();
     readonly LiveImageBox depthPicture=new LiveImageBox();
     readonly ComboBox rightPaneMode=new ComboBox();
+    readonly ComboBox paneMode=new ComboBox();
     readonly LiveImageBox picture=new LiveImageBox();
     readonly Panel drawer=new Panel();
     readonly ListView jointTable=new ListView();
@@ -314,7 +318,9 @@ public partial class StationForm : Form {
         DoubleBuffered=true;
         StartPosition=FormStartPosition.Manual;Location=new Point(24,24);
         Load+=(s,e)=>FitToScreen();
-        Resize+=(s,e)=>FitHeader();
+        // 窗口变化（含最大化）时必须重算两条分隔条，否则 IR 区不铺满、右侧面板
+        // 被挤出可视区 —— 用户全屏后画面小、右边空白就是这个原因。
+        Resize+=(s,e)=>{FitHeader();LayoutSplits();};
 
         var header=new Panel{Dock=DockStyle.Fill,BackColor=Theme.Header};
         var title=new Label{Text="泰合 Taihe",ForeColor=Color.White,Font=new Font("Microsoft YaHei UI",17f,FontStyle.Bold),AutoSize=true,Location=new Point(18,3)};
@@ -456,6 +462,7 @@ public partial class StationForm : Form {
         depthCaption.Text=rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）";
         rightPaneMode.SelectedIndexChanged+=(s,e)=>{
             depthCaption.Text=rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）";
+            if(paneMode.SelectedIndex!=rightPaneMode.SelectedIndex)paneMode.SelectedIndex=rightPaneMode.SelectedIndex;
             try{Directory.CreateDirectory(Path.Combine(root,"config"));
                 File.WriteAllText(Path.Combine(root,"config","right_pane.txt"),rightPaneMode.SelectedIndex==1?"skeleton":"depth");
             }catch(Exception){}
@@ -470,13 +477,25 @@ public partial class StationForm : Form {
         // 双画面：IR 与深度（或黑底骨骼）并排常驻。右侧的第二块画面不是页签的
         // 复制品 —— 抽屉可以收起/切到别的页，第二块画面照样更新（看深度的人
         // 不必牺牲关节表）。
-        paneCaption.Text="深度图（SDK）";paneCaption.Dock=DockStyle.Top;paneCaption.Height=24;
-        paneCaption.BackColor=Color.FromArgb(20,32,45);paneCaption.ForeColor=Color.FromArgb(198,220,236);
-        paneCaption.TextAlign=ContentAlignment.MiddleLeft;paneCaption.Padding=new Padding(8,0,0,0);
-        paneCaption.Font=new Font("Microsoft YaHei UI",8f);
+        // 第二画面标题栏：左边写当前显示什么，右边直接切换"深度图 / 骨骼（黑底）"。
+        // 切换器必须在这里，不能只藏在右抽屉里 —— 双画面开着时抽屉可能被挤窄或收起，
+        // 那样用户就没有任何入口换视图了（全屏后正是这么丢的）。
+        var paneHeader=new Panel{Dock=DockStyle.Top,Height=26,BackColor=Color.FromArgb(20,32,45)};
+        paneCaption.Text="深度图（SDK 原始值）";paneCaption.Dock=DockStyle.Fill;
+        paneCaption.ForeColor=Color.FromArgb(198,220,236);paneCaption.TextAlign=ContentAlignment.MiddleLeft;
+        paneCaption.Padding=new Padding(8,0,0,0);paneCaption.Font=new Font("Microsoft YaHei UI",8f);
+        paneMode.Items.AddRange(new object[]{"深度图","骨骼（黑底）"});
+        paneMode.DropDownStyle=ComboBoxStyle.DropDownList;paneMode.Dock=DockStyle.Right;
+        paneMode.Width=112;paneMode.Margin=new Padding(0,3,4,3);
+        try{paneMode.SelectedIndex=rightPaneMode.SelectedIndex;}catch(Exception){paneMode.SelectedIndex=0;}
+        paneMode.SelectedIndexChanged+=(s,e)=>{
+            // 与右抽屉的切换器共用一个状态（rightPaneMode），渲染与配置只走一条路。
+            if(rightPaneMode.SelectedIndex!=paneMode.SelectedIndex)rightPaneMode.SelectedIndex=paneMode.SelectedIndex;
+        };
+        paneHeader.Controls.Add(paneCaption);paneHeader.Controls.Add(paneMode);
         panePicture.Dock=DockStyle.Fill;panePicture.BackColor=Theme.Viewport;panePicture.SizeMode=PictureBoxSizeMode.Zoom;
         paneHost=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(8,13,20),Padding=new Padding(0)};
-        paneHost.Controls.Add(panePicture);paneHost.Controls.Add(paneCaption);
+        paneHost.Controls.Add(panePicture);paneHost.Controls.Add(paneHeader);
         dual=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Vertical,
             BackColor=Theme.Header,SplitterWidth=5};
         dual.Panel1.Controls.Add(viewport);
@@ -485,6 +504,10 @@ public partial class StationForm : Form {
             BackColor=Theme.Header,SplitterWidth=5};
         split.Panel1.Controls.Add(dual);
         split.Panel2.Controls.Add(drawer);
+        // 分隔条要跟着自己的尺寸重算，不能只挂窗体 Resize：窗体 Resize 时 split
+        // 还没重新布局，拿到的是旧宽度，算出来的 SplitterDistance 无效。
+        split.Resize+=(s,e)=>LayoutSplits();
+        dual.Resize+=(s,e)=>LayoutSplits();
         live.Controls.Add(split);
 
         var trainLayout=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(28,22,28,22),AutoScroll=true,BackColor=Color.FromArgb(10,16,24)};
@@ -565,11 +588,15 @@ public partial class StationForm : Form {
         calibBadge.Set("距离·内参 未标定",Theme.BadgeIdle);
         recordBadge.Set("未录制",Theme.BadgeIdle);
         tempBadge.Set("温度 --",Theme.BadgeIdle);
-        var right=new FlowLayoutPanel{Dock=DockStyle.Right,Width=134,FlowDirection=FlowDirection.RightToLeft,
+        var right=new FlowLayoutPanel{Dock=DockStyle.Right,Width=236,FlowDirection=FlowDirection.RightToLeft,
             WrapContents=false,Padding=new Padding(0,4,14,0),BackColor=Color.FromArgb(12,21,31)};
+        // 收起/展开右面板的按钮放在顶部状态行，不放在抽屉里：抽屉一收起，原来那个
+        // 按钮跟着整个面板一起消失，用户再也找不到入口（全屏后正是这样）。
+        toggleDrawer=StatusButton("收起 ▶",88);
+        toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
         dualToggle=StatusButton("双画面 开",108);
         dualToggle.Click+=(s,e)=>SetDualPane(!dualOpen);
-        right.Controls.Add(dualToggle);
+        right.Controls.Add(dualToggle);right.Controls.Add(toggleDrawer);
         host.Controls.Add(statusRow);host.Controls.Add(right);
         return host;
     }
