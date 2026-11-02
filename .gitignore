@@ -29,3 +29,6 @@ hand21-models/
 *.png.orig
 files/annotation_project/
 Taihe_Annotation_*/
+
+# 交接上下文只留本地，不入库
+AI交接上下文.md
