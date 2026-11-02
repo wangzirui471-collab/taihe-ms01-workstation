@@ -15,7 +15,7 @@ using System.Windows.Forms;
 public partial class StationForm : Form {
     // 页签序号写死过一次就出过事：插入"回放"页时设备页从 1 变成 2，散落的字面量
     // 会让自检默默检查错的页面。集中成常量。
-    const int LiveTab=0, ReplayTab=1, DeviceTab=2, CalibTab=3, TrainTab=4;
+    const int LiveTab=0, ReplayTab=1, DeviceTab=2, TrainTab=3;
     readonly string root,project;
     readonly string session=Guid.NewGuid().ToString("N");
     readonly JavaScriptSerializer json=new JavaScriptSerializer();
@@ -397,8 +397,7 @@ public partial class StationForm : Form {
     readonly Panel rail=new Panel();
     Button[] railButtons;
     readonly Label deviceStatus=new Label();
-    readonly NumericUpDown calibKnown=new NumericUpDown();
-    readonly Label calibInfo=new Label(), probeLabel=new Label();
+    readonly Label probeLabel=new Label();
     DateTime lastDeviceRefresh=DateTime.MinValue, depthRawStamp=DateTime.MinValue;
     byte[] depthRaw; int depthW, depthH; string depthRawPath; double depthScaleM;
     readonly ComboBox bodyModel=new ComboBox(), handModel=new ComboBox();
@@ -536,9 +535,11 @@ public partial class StationForm : Form {
         var live=new TabPage("实时感知");
         var replayTab=new TabPage("回放");
         var devicePage=new TabPage("设备");
-        var calibPage=new TabPage("标定");
         var trainPage=new TabPage("标注 / 训练");
-        tabs.TabPages.AddRange(new TabPage[]{live,replayTab,devicePage,calibPage,trainPage});
+        // 标定页已按要求下线：现场演示用不到"拿已知距离换算系数"这一步，页面上又只有
+        // 一个输入框加一段说明，反而让人以为不标定就不能用。距离口径仍然诚实显示：
+        // 没有 config\depth_scale.txt 就带 *（见 LoadDepthScale），要标定仍可手写该文件。
+        tabs.TabPages.AddRange(new TabPage[]{live,replayTab,devicePage,trainPage});
         var mainArea=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(8,13,20)};
         mainArea.Controls.Add(tabs);
         rail.Dock=DockStyle.Left;rail.Width=148;rail.BackColor=Color.FromArgb(9,15,22);
@@ -546,7 +547,6 @@ public partial class StationForm : Form {
         BuildRail();
         BuildReplayPage(replayTab);
         BuildDevicePage(devicePage);
-        BuildCalibPage(calibPage);
 
         picture.Dock=DockStyle.Fill;picture.BackColor=Theme.Viewport;picture.SizeMode=PictureBoxSizeMode.Zoom;
         hudLeft.Text="等待连接";hudLeft.ForeColor=Theme.Accent;hudLeft.BackColor=Color.Transparent;
@@ -736,7 +736,7 @@ public partial class StationForm : Form {
         var caption=new Label{Text="泰合 TH-MS01",Dock=DockStyle.Top,Height=44,ForeColor=Color.White,
             Font=new Font("Microsoft YaHei UI",10f,FontStyle.Bold),TextAlign=ContentAlignment.MiddleCenter};
         rail.Controls.Add(nav);rail.Controls.Add(caption);
-        string[] names={"实时感知","回放","设备","标定","标注 / 训练"};
+        string[] names={"实时感知","回放","设备","标注 / 训练"};
         railButtons=new Button[names.Length];
         for(int i=0;i<names.Length;i++){
             int index=i;
@@ -828,36 +828,6 @@ public partial class StationForm : Form {
         deviceStatus.Text=string.Join(Environment.NewLine,lines.ToArray());
         deviceStatus.Height=Math.Max(220,18+lines.Count*20);
     }
-    void BuildCalibPage(TabPage page){
-        page.BackColor=Color.FromArgb(10,16,24);
-        var flow=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,
-            AutoScroll=true,Padding=new Padding(24,20,24,20),BackColor=page.BackColor};
-        flow.Controls.Add(new Label{Text="距离标定",Font=new Font("Microsoft YaHei UI",14f,FontStyle.Bold),
-            ForeColor=Color.White,AutoSize=true,Margin=new Padding(0,0,0,8)});
-        flow.Controls.Add(new Label{Width=780,Height=64,ForeColor=Color.FromArgb(160,186,204),
-            Text="做法：把一块平板或纸板垂直放在相机正前方，量出相机镜头到板面的实际距离（米），填到下面，\n"
-                +"点“用当前画面标定”。程序取画面中心约 1/10 区域的深度中位数作为基准，算出“1 个 SDK 单位 = 多少米”。\n"
-                +"标定值写入 files\\config\\depth_scale.txt；重新点“本机识别”后，关节表里的距离就是真实米制（不再带 *）。"});
-        var row=new FlowLayoutPanel{Width=780,Height=40,Margin=new Padding(0,6,0,0)};
-        row.Controls.Add(new Label{Text="实际距离（米）",Width=110,Height=30,TextAlign=ContentAlignment.MiddleLeft,
-            ForeColor=Color.FromArgb(160,186,204)});
-        calibKnown.Minimum=.2m;calibKnown.Maximum=5m;calibKnown.Increment=.01m;calibKnown.DecimalPlaces=2;
-        calibKnown.Value=1.00m;calibKnown.Width=90;calibKnown.Height=28;
-        row.Controls.Add(calibKnown);
-        var apply=new Button{Text="用当前画面标定",Width=140,Height=30,FlatStyle=FlatStyle.Flat,Margin=new Padding(10,0,0,0)};
-        var clear=new Button{Text="清除标定",Width=100,Height=30,FlatStyle=FlatStyle.Flat,Margin=new Padding(8,0,0,0),
-            BackColor=Color.FromArgb(24,40,57),ForeColor=Color.FromArgb(206,224,238)};
-        apply.FlatAppearance.BorderSize=0;clear.FlatAppearance.BorderSize=0;
-        apply.BackColor=Theme.Accent;apply.ForeColor=Color.FromArgb(6,12,18);
-        apply.Click+=(s,e)=>ApplyCalibration();
-        clear.Click+=(s,e)=>{depthScaleM=0;SaveDepthScale();calibInfo.Text="已清除标定，距离恢复为“原始 → 按毫米推算*”。";};
-        row.Controls.Add(apply);row.Controls.Add(clear);
-        calibInfo.Width=780;calibInfo.Height=170;calibInfo.ForeColor=Color.FromArgb(206,224,238);
-        calibInfo.Font=new Font("Consolas",10f);calibInfo.Margin=new Padding(0,12,0,0);
-        calibInfo.Text="当前状态："+(depthScaleM>0?"已标定":"未标定");
-        flow.Controls.Add(row);flow.Controls.Add(calibInfo);
-        page.Controls.Add(flow);
-    }
     void LoadDepthScale(){
         try{
             string path=Path.Combine(root,"config","depth_scale.txt");
@@ -866,36 +836,6 @@ public partial class StationForm : Form {
             if(double.TryParse(File.ReadAllText(path).Trim(),System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture,out value)&&value>0&&value<1)depthScaleM=value;
         }catch(Exception){}
-    }
-    void SaveDepthScale(){
-        try{
-            Directory.CreateDirectory(Path.Combine(root,"config"));
-            string path=Path.Combine(root,"config","depth_scale.txt");
-            if(depthScaleM>0)File.WriteAllText(path,depthScaleM.ToString("0.0000000",System.Globalization.CultureInfo.InvariantCulture));
-            else if(File.Exists(path))File.Delete(path);
-        }catch(Exception){}
-    }
-    void ApplyCalibration(){
-        if(!LoadDepthRaw(true)){calibInfo.Text="没有可用的深度帧。先点“本机识别”，确认左窗有画面（采集在跑）再标定。";return;}
-        int cx=depthW/2,cy=depthH/2,half=Math.Max(6,depthW/22);
-        var samples=new List<int>();
-        for(int y=cy-half;y<=cy+half;y+=2)
-            for(int x=cx-half;x<=cx+half;x+=2){
-                int offset=(y*depthW+x)*2;
-                if(offset+1>=depthRaw.Length)continue;
-                int value=BitConverter.ToUInt16(depthRaw,offset);
-                if(value>0)samples.Add(value);
-            }
-        if(samples.Count<20){calibInfo.Text="画面中心没有足够的有效深度（可能对着反光/空洞），换个平板或挪一下位置再试。";return;}
-        samples.Sort();
-        int median=samples[samples.Count/2];
-        double known=(double)calibKnown.Value;
-        depthScaleM=known/median;
-        SaveDepthScale();
-        calibInfo.Text="标定完成\n中心原始值 "+median+"（采样 "+samples.Count+" 点） → 实际 "+known.ToString("0.00")+" m\n"
-            +"系数 "+depthScaleM.ToString("0.0000000")+" m/单位（1 单位 ≈ "+(depthScaleM*1000).ToString("0.00")+" mm）\n"
-            +"已写入 files\\config\\depth_scale.txt。\n点“本机识别”重新连接后生效：关节表距离变为真实米制，不再带 *。";
-        UiLog("距离标定：center_raw="+median+" known_m="+known.ToString("0.00")+" scale="+depthScaleM.ToString("0.0000000"));
     }
     bool LoadDepthRaw(bool force){
         string path=legacyDir==null?null:Path.Combine(legacyDir,"latest_depth16.raw");

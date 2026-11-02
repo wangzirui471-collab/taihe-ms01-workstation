@@ -153,6 +153,10 @@ public partial class StationForm {
         return count;
     }
     int UiCount(System.Collections.IEnumerable items){int count=0;if(items!=null)foreach(var item in items)count++;return count;}
+    bool TabPageExists(string title){
+        foreach(TabPage page in tabs.TabPages)if(page.Text==title)return true;
+        return false;
+    }
     void UiWriteAnnotation(string folder,string image,List<object> points){
         var data=new Dictionary<string,object>{{"image",image},{"kpt_shape",new object[]{33,3}},
             {"points",points},{"source","autotest"}};
@@ -431,8 +435,10 @@ public partial class StationForm {
         check("dpi_aware_screen",()=>physicalWidth==0||Screen.PrimaryScreen.Bounds.Width>=physicalWidth,
             "screen="+Screen.PrimaryScreen.Bounds.Width+" panel="+physicalWidth);
         UiShot(directory,"ui_auto_drawer.png",this);
-        check("rail_pages",()=>tabs.TabPages.Count==5&&railButtons!=null&&railButtons.Length==5,
-            "pages="+tabs.TabPages.Count);
+        // 标定页已下线：4 页（实时感知 / 回放 / 设备 / 标注·训练），且不许再冒出"标定"页。
+        check("rail_pages",()=>tabs.TabPages.Count==4&&railButtons!=null&&railButtons.Length==4
+            &&!TabPageExists("标定"),
+            "pages="+tabs.TabPages.Count+" rail="+(railButtons==null?0:railButtons.Length));
         ClipTabStrip();
         check("tab_strip_clipped",()=>tabs.Region!=null&&tabs.DisplayRectangle.Top>0,
             "stripTop="+tabs.DisplayRectangle.Top+" region="+(tabs.Region!=null));
@@ -452,24 +458,27 @@ public partial class StationForm {
             picture.Image=null;
         }
         check("depth_probe_mapping",()=>mapOk,"");
-        string savedDir=legacyDir;double savedScale=depthScaleM;
-        string rawDir=Path.Combine(directory,"depth_raw");
-        Directory.CreateDirectory(rawDir);
-        var rawBytes=new byte[640*480*2];
-        for(int i=0;i<640*480;i++){rawBytes[i*2]=(byte)(1000&0xFF);rawBytes[i*2+1]=(byte)(1000>>8);}
-        File.WriteAllBytes(Path.Combine(rawDir,"latest_depth16.raw"),rawBytes);
-        legacyDir=rawDir;calibKnown.Value=1.00m;depthScaleM=0;
-        ApplyCalibration();
-        double calibrated=depthScaleM;
-        check("calibration_math",()=>Math.Abs(calibrated-0.001)<1e-9,"scale="+calibrated.ToString("0.0000000"));
-        tabs.SelectedIndex=CalibTab;Application.DoEvents();
-        UiShot(directory,"ui_auto_calib_page.png",this);
-        tabs.SelectedIndex=savedTab;Application.DoEvents();
-        legacyDir=savedDir;depthScaleM=savedScale;
+        // 标定页已下线，"1 单位 = 多少米"只剩 config\depth_scale.txt 这一条路。
+        // 这里验证：写进去能读到、删掉就回到 0（界面带 *），别让口径悄悄变。
+        double savedScale=depthScaleM;
+        bool scaleRead=false,scaleCleared=false;
+        string scaleCfg=Path.Combine(root,"config","depth_scale.txt");
         try{
-            string cfgPath=Path.Combine(root,"config","depth_scale.txt");
-            if(savedScale>0)File.WriteAllText(cfgPath,savedScale.ToString("0.0000000"));
-            else if(File.Exists(cfgPath))File.Delete(cfgPath);
+            Directory.CreateDirectory(Path.Combine(root,"config"));
+            depthScaleM=0;
+            File.WriteAllText(scaleCfg,"0.0010000",new UTF8Encoding(false));
+            LoadDepthScale();
+            scaleRead=Math.Abs(depthScaleM-0.001)<1e-9;
+            depthScaleM=0;
+            if(File.Exists(scaleCfg))File.Delete(scaleCfg);
+            LoadDepthScale();
+            scaleCleared=depthScaleM==0;
+        }catch(Exception){}
+        check("depth_scale_from_config",()=>scaleRead&&scaleCleared,"read="+scaleRead+" cleared="+scaleCleared);
+        depthScaleM=savedScale;
+        try{
+            if(savedScale>0)File.WriteAllText(scaleCfg,savedScale.ToString("0.0000000"));
+            else if(File.Exists(scaleCfg))File.Delete(scaleCfg);
         }catch(Exception){}
         bool malformedOk=false;
         var bad=new Dictionary<string,object>{{"people",new object[]{
