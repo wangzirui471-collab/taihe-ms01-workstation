@@ -29,6 +29,9 @@ public partial class StationForm : Form {
     int legacyRetries; bool legacyRetryPending; bool closing;
     int lastCaptureRestarts; bool bodyIsRtmw; int faceMode=1;
     FlowLayoutPanel badges;
+    // 品牌标题与型号副标题：17 pt 的字比写死的位置宽，副标题写死在 (90,17) 时会压在
+    // "泰合 Taihe" 上（截图里"Taihe"整段被盖住）。位置在 FitHeader 里按实际字宽算。
+    Label brandTitle,brandSubtitle;
     // Projectors and scaled laptops give a working area smaller than the design
     // size; a fixed minimum then pushes the panes off screen and nothing is
     // clickable, so shrink to whatever the display actually offers.
@@ -92,6 +95,31 @@ public partial class StationForm : Form {
             // 会被 display_slider_visible 这条断言判不通过。
             badges.Width=692;
         }
+        PositionBrandBlock();
+        FitStatusRow();
+    }
+    // 状态行左边是五个胶囊（固定宽度合计 644 px），右边是"收起/双画面"按钮（236 px）。
+    // 两边的宽度加起来超过窗口时，按钮会被胶囊压住 —— 之前"双画面 开"在 860 px 的
+    // 窗口里只剩一个"开"字，等于把开关藏了。窄窗口把右侧栏收窄，互不重叠。
+    void FitStatusRow(){
+        if(statusRow==null||statusRight==null||statusRow.Parent==null)return;
+        int rightWidth=ClientSize.Width<1040?208:236;
+        statusRight.Width=rightWidth;
+        statusRow.Width=Math.Max(320,statusRow.Parent.ClientSize.Width-rightWidth-6);
+    }
+    // 副标题跟着标题的实际宽度走，并垂直居中于 48 px 的标题行。右边是徽标区，
+    // 空间不够时宁可整段藏掉，也不让它压到标题或徽标上（窄窗口/高分屏都会遇到）。
+    void PositionBrandBlock(){
+        if(brandTitle==null||brandSubtitle==null)return;
+        var host=brandTitle.Parent;
+        if(host==null)return;
+        brandSubtitle.Height=brandSubtitle.PreferredHeight;
+        brandSubtitle.Left=brandTitle.Right+10;
+        brandSubtitle.Top=Math.Max(0,(host.Height-brandSubtitle.Height)/2);
+        int limit=host.ClientSize.Width-(badges==null?0:badges.Width)-8;
+        int width=limit-brandSubtitle.Left;
+        brandSubtitle.Visible=width>=110;
+        if(brandSubtitle.Visible)brandSubtitle.Width=width;
     }
     void LoadFaceMode(){
         try{string path=Path.Combine(root,"config","face_points.txt");
@@ -138,9 +166,12 @@ public partial class StationForm : Form {
         jointPanel.RowStyles.Add(new RowStyle(SizeType.Absolute,22));
         jointPanel.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         drawerHint.Dock=DockStyle.Fill;drawerHint.TextAlign=ContentAlignment.MiddleLeft;
-        drawerHint.Text="距离列：\"234 → 23 cm*\" 前一个数是 SDK 原始单位，带 * 的按厂商 CV_16UC1 毫米约定换算，未做现场标定。角度列带\"平\"的是图像平面角（会随视角变化），标定内参后才是三维夹角。点一行 → 画面上高亮该关节。";
+        // 提示行只有一行高时，后半句（"未做现场标定…点一行高亮"）会被直接切掉，
+        // 看不出是被截断还是就这些字。高度按换行后的实际文字高度算，最多三行。
+        drawerHint.Text=HintFull;
         drawerHint.ForeColor=Color.FromArgb(140,170,192);drawerHint.Font=new Font("Microsoft YaHei UI",8f);
         drawerHint.BackColor=Color.FromArgb(13,21,31);
+        jointPanel.Resize+=(s,e)=>FitDrawerHint();
         jointTable.Dock=DockStyle.Fill;jointTable.View=View.Details;jointTable.FullRowSelect=true;
         // Native grid lines are white and turn an empty table into a lattice;
         // alternating row tints read better on the dark theme.
@@ -149,11 +180,12 @@ public partial class StationForm : Form {
         jointTable.BackColor=Color.FromArgb(9,15,22);jointTable.ForeColor=Color.FromArgb(226,238,246);
         // X/Y stay in the row data (highlight + CSV) but not as columns: at a
         // 470 px panel they only fit as "1..", which helps nobody.
-        // 列宽按可用宽度自动分配：关节/可见性/角度先保底，状态列吃掉剩余。
-        // 双画面开着时抽屉默认只有 380 px，写死列宽会出现"左…"这种截断。
-        jointTable.Columns.Add("关节",80);jointTable.Columns.Add("可见性",50);
-        jointTable.Columns.Add("距离",78);jointTable.Columns.Add("状态 / 原因",100);
-        jointTable.Columns.Add("角度 / 手势",54);
+        // 列名按最窄抽屉（353 px）量过：带空格的"状态 / 原因""角度 / 手势"光表头就要
+        // 170 px，5 列一起放不下，会被截成"状态...""角..."。这里用短列名，手势值仍然
+        // 显示在"角度"列里（单元格是"96°"或"捏取"），说明写在抽屉提示行。
+        jointTable.Columns.Add("关节",72);jointTable.Columns.Add("可见性",56);
+        jointTable.Columns.Add("距离",72);jointTable.Columns.Add("状态",88);
+        jointTable.Columns.Add("角度",72);
         jointTable.Resize+=(s,e)=>SizeJointColumns();
         SizeJointColumns();
         jointTable.SelectedIndexChanged+=(s,e)=>HighlightSelectedJoint();
@@ -212,17 +244,82 @@ public partial class StationForm : Form {
     // 自动收窄，不会出现"左…"这种只显示一个字的列（第一版写死列宽就踩了）。
     void SizeJointColumns(){
         if(jointTable==null||jointTable.Columns.Count<5)return;
-        int avail=Math.Max(260,jointTable.ClientSize.Width-6);
-        int name=Math.Max(78,Math.Min(100,avail/4));
-        int visible=Math.Max(46,Math.Min(62,avail*7/50));
-        int distance=Math.Max(78,Math.Min(104,avail*25/100));
-        int angle=Math.Max(48,Math.Min(68,avail*15/100));
-        int state=Math.Max(56,avail-name-visible-distance-angle);
-        jointTable.Columns[0].Width=name;
-        jointTable.Columns[1].Width=visible;
-        jointTable.Columns[2].Width=distance;
-        jointTable.Columns[3].Width=state;
-        jointTable.Columns[4].Width=angle;
+        int avail=Math.Max(220,jointTable.ClientSize.Width-8);
+        // 两条硬约束按优先级排：
+        //   1) 列名必须写全（表头文字读不全 = 用户不知道这列是什么）；
+        //   2) 关节名最长 4 个字（"左眼内角"），这一列不能被压到只剩"左…"。
+        // 剩下的宽度给"状态/原因"（原因文字最长）。真放不下时按比例缩，绝不溢出 ——
+        // 横向滚动条会盖住最后一行，比列名略窄更糟。
+        int[] floor=new int[5],prefer=new int[5];
+        for(int i=0;i<5;i++)floor[i]=HeaderWidth(i)+6;
+        // 数据侧的最低宽度按真实字体量：最长关节名 4 个字、可见性"0.90"、状态"无数据"。
+        // 之前按 72/50/70/76/56 猜，结果 4 个字的关节名被截成"左…"。
+        int nameNeed=DataWidth("左眼内角");
+        int stateNeed=DataWidth("无数据");
+        prefer[0]=Math.Max(nameNeed,floor[0]);
+        prefer[1]=Math.Max(DataWidth("0.90"),floor[1]);
+        prefer[2]=Math.Max(62,floor[2]);
+        prefer[3]=Math.Max(stateNeed,floor[3]);
+        prefer[4]=Math.Max(DataWidth("捏取"),floor[4]);
+        int[] widths=new int[5];
+        for(int i=0;i<5;i++)widths[i]=prefer[i];
+        int used=0;foreach(int value in widths)used+=value;
+        if(used<avail){
+            widths[3]+=avail-used;
+        }else if(used>avail){
+            int over=used-avail;
+            int[] order=new int[]{4,1,3,2,0};      // 先压角度、可见性，最后才动关节名
+            for(int i=0;i<order.Length&&over>0;i++){
+                int index=order[i];
+                int room=widths[index]-floor[index];
+                if(room<=0)continue;
+                int cut=Math.Min(over,room);
+                widths[index]-=cut;over-=cut;
+            }
+            int sum=0;foreach(int value in widths)sum+=value;
+            if(sum>avail){
+                // 极端窄：按比例缩到刚好放下，最小 24 px。
+                for(int i=0;i<5;i++)widths[i]=Math.Max(24,widths[i]*avail/sum);
+                int guard=0;
+                while(SumOf(widths)>avail&&guard++<200){
+                    int widest=0;
+                    for(int i=1;i<5;i++)if(widths[i]>widths[widest])widest=i;
+                    if(widths[widest]<=24)break;
+                    widths[widest]--;
+                }
+            }
+        }
+        for(int i=0;i<5;i++)jointTable.Columns[i].Width=widths[i];
+    }
+    static int SumOf(int[] values){
+        int sum=0;foreach(int value in values)sum+=value;return sum;
+    }
+    int HeaderWidth(int index){
+        try{return TextRenderer.MeasureText(jointTable.Columns[index].Text,jointTable.Font).Width;}
+        catch(Exception){return 48;}
+    }
+    // 单元格文字实际占多宽（含 ListView 的行缩进与内边距）。
+    int DataWidth(string sample){
+        try{return TextRenderer.MeasureText(sample,jointTable.Font).Width+12;}
+        catch(Exception){return 64;}
+    }
+    bool fittingHint;
+    // 提示行高度跟着换行结果走：22 px 固定高只够一行，长句会被静默切掉。
+    // 抽屉被拖窄时改用短句，避免"为了说明一件事吃掉半个表格"。
+    const string HintFull="距离列前一个数是 SDK 原始单位，带 * 为厂商毫米约定换算、未现场标定；角度带“平”是图像平面角。点一行高亮该关节。";
+    const string HintBrief="距离列前数为 SDK 原始单位，* 为毫米换算；角度“平”为平面角。点一行高亮。";
+    void FitDrawerHint(){
+        if(jointPanel==null||drawerHint==null||jointPanel.RowStyles.Count==0||fittingHint)return;
+        fittingHint=true;
+        try{
+            int width=Math.Max(140,drawerHint.Width);
+            string wanted=width<320?HintBrief:HintFull;
+            if(drawerHint.Text!=wanted)drawerHint.Text=wanted;
+            int need=TextRenderer.MeasureText(drawerHint.Text,drawerHint.Font,new Size(width,int.MaxValue),
+                TextFormatFlags.WordBreak).Height+4;
+            float want=Math.Max(20,Math.Min(84,need));
+            if(Math.Abs(jointPanel.RowStyles[0].Height-want)>0.5f)jointPanel.RowStyles[0].Height=want;
+        }finally{fittingHint=false;}
     }
     void SetDualPane(bool open){SetDualPane(open,true);}
     void SetDualPane(bool open,bool persist){
@@ -298,7 +395,7 @@ public partial class StationForm : Form {
     // 常驻第二块画面（深度或黑底骨骼）。两块画面能同时看，不必在页签里切换。
     readonly Badge camBadge=new Badge(), execBadge=new Badge(), calibBadge=new Badge(), recordBadge=new Badge();
     readonly Badge tempBadge=new Badge();
-    FlowLayoutPanel statusRow;
+    FlowLayoutPanel statusRow,statusRight;
     SplitContainer dual; Panel paneHost;
     readonly LiveImageBox panePicture=new LiveImageBox();
     readonly Label paneCaption=new Label();
@@ -323,8 +420,10 @@ public partial class StationForm : Form {
         Resize+=(s,e)=>{FitHeader();LayoutSplits();};
 
         var header=new Panel{Dock=DockStyle.Fill,BackColor=Theme.Header};
-        var title=new Label{Text="泰合 Taihe",ForeColor=Color.White,Font=new Font("Microsoft YaHei UI",17f,FontStyle.Bold),AutoSize=true,Location=new Point(18,3)};
-        var subtitle=new Label{Text="TH-MS01 红外感知台 · 骨骼与指尖距离",ForeColor=Color.FromArgb(120,180,205),Font=new Font("Microsoft YaHei UI",8.5f),AutoSize=true,Location=new Point(90,17)};
+        brandTitle=new Label{Text="泰合 Taihe",ForeColor=Color.White,Font=new Font("Microsoft YaHei UI",17f,FontStyle.Bold),AutoSize=true,Location=new Point(18,3)};
+        brandSubtitle=new Label{Text="TH-MS01 · 骨骼与指尖距离",ForeColor=Color.FromArgb(120,180,205),Font=new Font("Microsoft YaHei UI",8f),AutoSize=false,AutoEllipsis=true,Location=new Point(150,17)};
+        var title=brandTitle;
+        var subtitle=brandSubtitle;
         // Width must fit the four badges + label + trackbar; the old 480 px
         // clipped the slider so the threshold could not be dragged at all.
         badges=new FlowLayoutPanel{Dock=DockStyle.Right,Width=692,FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(0,12,12,0),BackColor=Theme.Header};
@@ -341,7 +440,7 @@ public partial class StationForm : Form {
         };
         badges.Controls.Add(displayConfLabel);badges.Controls.Add(displayConf);
         backendBadge.Set("后端 未连接",Theme.BadgeIdle);bodyBadge.Set("骨骼 --/33",Theme.BadgeIdle);
-        handBadge.Set("手指 --",Theme.BadgeIdle);fpsBadge.Set("--",Theme.BadgeIdle);
+        handBadge.Set("手指 --",Theme.BadgeIdle);fpsBadge.Set("帧 --",Theme.BadgeIdle);
         header.Controls.Add(badges);header.Controls.Add(subtitle);header.Controls.Add(title);
         var accentLine=new Panel{Dock=DockStyle.Bottom,Height=2,BackColor=Theme.Accent};
         header.Controls.Add(accentLine);
@@ -487,6 +586,10 @@ public partial class StationForm : Form {
         paneCaption.Text="深度图（SDK 原始值）";paneCaption.Dock=DockStyle.Fill;
         paneCaption.ForeColor=Color.FromArgb(198,220,236);paneCaption.TextAlign=ContentAlignment.MiddleLeft;
         paneCaption.Padding=new Padding(8,0,0,0);paneCaption.Font=new Font("Microsoft YaHei UI",8f);
+        // 窄栏里标题放不下时自动换短名（ApplyPaneCaption），别硬截成"骨骼（黑底，同"。
+        paneCaption.AutoEllipsis=true;
+        paneCaption.Resize+=(s,e)=>ApplyPaneCaption();
+        var paneTip=new ToolTip();paneTip.SetToolTip(paneCaption,"第二块画面：开关在右上角（双画面），视图切换用右边的下拉框");
         paneMode.Items.AddRange(new object[]{"深度图","骨骼（黑底）"});
         paneMode.DropDownStyle=ComboBoxStyle.DropDownList;paneMode.Dock=DockStyle.Right;
         paneMode.Width=112;paneMode.Margin=new Padding(0,3,4,3);
@@ -593,7 +696,7 @@ public partial class StationForm : Form {
         calibBadge.Set("距离·内参 未标定",Theme.BadgeIdle);
         recordBadge.Set("未录制",Theme.BadgeIdle);
         tempBadge.Set("温度 --",Theme.BadgeIdle);
-        var right=new FlowLayoutPanel{Dock=DockStyle.Right,Width=236,FlowDirection=FlowDirection.RightToLeft,
+        var right=statusRight=new FlowLayoutPanel{Dock=DockStyle.Right,Width=236,FlowDirection=FlowDirection.RightToLeft,
             WrapContents=false,Padding=new Padding(0,4,14,0),BackColor=Color.FromArgb(12,21,31)};
         // 收起/展开右面板的按钮放在顶部状态行，不放在抽屉里：抽屉一收起，原来那个
         // 按钮跟着整个面板一起消失，用户再也找不到入口（全屏后正是这样）。

@@ -233,11 +233,24 @@ public partial class StationForm {
     }
     void RefreshSecondPane(bool force){
         if(!DualPaneVisible())return;
-        paneCaption.Text=rightPaneMode.SelectedIndex==1
+        SetPaneCaption(rightPaneMode.SelectedIndex==1
             ?"骨骼（黑底，同帧）"
-            :"深度图（SDK 原始值）";
+            :"深度图（SDK 原始值）");
         if(rightPaneMode.SelectedIndex==1)RefreshSkeletonPane();
         else RefreshDepthPane(force);
+    }
+    // 第二画面标题栏在双画面模式下只有 200 多像素宽，右边还要放"深度图/骨骼"下拉框，
+    // 14 个字的标题必然被切成"骨骼（黑底，同"。规则：放得下写全称，放不下写短名，
+    // 具体选了什么由旁边的下拉框表达，不再靠截断的标题。
+    string paneCaptionFull="",paneCaptionBrief="";
+    void SetPaneCaption(string full){
+        paneCaptionFull=full;
+        paneCaptionBrief=full.StartsWith("骨骼")?"骨骼":"深度";
+        ApplyPaneCaption();
+    }
+    void ApplyPaneCaption(){
+        if(paneCaption==null||paneCaptionFull.Length==0)return;
+        paneCaption.Text=paneCaption.PreferredWidth<=paneCaption.Width-2?paneCaptionFull:paneCaptionBrief;
     }
     void RefreshSkeletonPane(){
         // Old-style view: black canvas with body/hand skeleton only, no IR.

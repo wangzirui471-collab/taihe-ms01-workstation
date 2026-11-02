@@ -28,10 +28,53 @@ public partial class StationForm {
             execution_device=new{options=new[]{"CPU","GPU"},selected=execDevice.SelectedIndex,note="GPU uses DirectML bundle in gpu-deps"},
             scope="app-rendered UI bitmap, not desktop automation"}));}
     void UiShot(string directory,string name,Control control){
-        using(var bitmap=new Bitmap(Math.Max(1,control.Width),Math.Max(1,control.Height))){
-            control.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
-            bitmap.Save(Path.Combine(directory,name),ImageFormat.Png);
-        }
+        try{
+            using(var bitmap=new Bitmap(Math.Max(1,control.Width),Math.Max(1,control.Height))){
+                control.DrawToBitmap(bitmap,new Rectangle(0,0,bitmap.Width,bitmap.Height));
+                bitmap.Save(Path.Combine(directory,name),ImageFormat.Png);
+            }
+        }catch(Exception error){Log("DrawToBitmap 截图失败（已忽略）："+error.Message);}
+        // DrawToBitmap 画不出原生 ListView 表头、也不认 Region 裁剪，所以版面问题
+        // 光看它会把"其实是好的"当成坏的、把"其实是坏的"看漏。再存一张窗口自绘
+        // 抓图（real_ 前缀）做对照：PrintWindow 问的是窗口自己的合成表面，窗口被
+        // 其它程序挡住、或根本没在前台，都不会抓到别人家的画面。
+        if(control!=this)return;
+        try{
+            using(var bitmap=new Bitmap(Math.Max(1,Width),Math.Max(1,Height))){
+                using(var graphics=Graphics.FromImage(bitmap)){
+                    IntPtr hdc=graphics.GetHdc();
+                    try{PrintWindow(Handle,hdc,2);}finally{graphics.ReleaseHdc(hdc);}
+                }
+                bitmap.Save(Path.Combine(directory,"real_"+name),ImageFormat.Png);
+            }
+        }catch(Exception error){Log("窗口抓图失败（已忽略）："+error.Message);}
+    }
+    // 原生表头的真实矩形只能问系统要：ListView 的 Header 是个子窗口。
+    const int LVM_GETHEADER=0x1000+31;
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window,IntPtr dc,uint flags);
+    struct NativeRect{public int Left,Top,Right,Bottom;}
+    string JointHeaderDetail(){
+        try{
+            IntPtr header=SendMessage(jointTable.Handle,LVM_GETHEADER,IntPtr.Zero,IntPtr.Zero);
+            if(header==IntPtr.Zero)return "noheader";
+            NativeRect rect;if(!GetWindowRect(header,out rect))return "norect";
+            Point origin=jointTable.PointToScreen(Point.Empty);
+            int bodyTop=origin.Y, bodyBottom=origin.Y+jointTable.ClientSize.Height;
+            return "header="+rect.Top+".."+rect.Bottom+" body="+bodyTop+".."+bodyBottom
+                +" h="+(rect.Bottom-rect.Top)+" inside="+(rect.Top>=bodyTop&&rect.Bottom<=bodyBottom);
+        }catch(Exception error){return "err="+error.Message;}
+    }
+    bool JointHeaderVisible(){
+        try{
+            IntPtr header=SendMessage(jointTable.Handle,LVM_GETHEADER,IntPtr.Zero,IntPtr.Zero);
+            if(header==IntPtr.Zero)return false;
+            NativeRect rect;if(!GetWindowRect(header,out rect))return false;
+            Point origin=jointTable.PointToScreen(Point.Empty);
+            // 表头必须整块落在表格可视区里：上面被面板压住时 rect.Top 会小于 bodyTop。
+            return rect.Bottom-rect.Top>=14&&rect.Top>=origin.Y&&rect.Bottom<=origin.Y+jointTable.ClientSize.Height;
+        }catch(Exception){return false;}
     }
     int UiNonBlack(Bitmap bitmap){
         int count=0;
@@ -182,6 +225,16 @@ public partial class StationForm {
         int jointRows=jointTable.Items.Count;
         check("joint_table_rows",()=>jointRows>=33,"rows="+jointRows);
         check("joint_table_columns",()=>jointTable.Columns.Count==5,"cols="+jointTable.Columns.Count);
+        // 列宽要同时满足两件事：表头文字完整、关节名（最长 4 字）不被截。
+        // 只压缩"状态 / 原因"列，别把前四列压到读不出字。
+        SizeJointColumns();
+        int cw0=jointTable.Columns[0].Width,cw1=jointTable.Columns[1].Width,cw2=jointTable.Columns[2].Width,
+            cw3=jointTable.Columns[3].Width,cw4=jointTable.Columns[4].Width;
+        int csum=cw0+cw1+cw2+cw3+cw4;
+        check("joint_columns_fit_width",()=>csum<=jointTable.ClientSize.Width-2,
+            "sum="+csum+" client="+jointTable.ClientSize.Width+" w="+cw0+"/"+cw1+"/"+cw2+"/"+cw3+"/"+cw4);
+        check("joint_name_column_wide",()=>cw0>=64||jointTable.ClientSize.Width<330,
+            "nameCol="+cw0+" client="+jointTable.ClientSize.Width);
         string elbowAngle="",kneeAngle="",handGesture="";
         foreach(var row in lastJointRows){
             if(row[0]=="左肘")elbowAngle=row[4];
@@ -261,10 +314,26 @@ public partial class StationForm {
         Application.DoEvents();
         check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
             "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);
+        // 提示行如果不够高，后半句会被静默切掉 —— 用户分不清"就这些字"还是"字被吃了"。
+        int hintNeed=TextRenderer.MeasureText(drawerHint.Text,drawerHint.Font,
+            new Size(Math.Max(140,drawerHint.Width),int.MaxValue),TextFormatFlags.WordBreak).Height;
+        check("drawer_hint_fits",()=>hintNeed<=drawerHint.Height+1,
+            "need="+hintNeed+" have="+drawerHint.Height);
+        // 品牌标题 17 pt，副标题写死坐标会压在它身上（"泰合 Taihe"的 Taihe 整段被盖住）。
+        check("brand_subtitle_clear",()=>brandSubtitle.Left>=brandTitle.Right,
+            "titleRight="+brandTitle.Right+" subLeft="+brandSubtitle.Left+" visible="+brandSubtitle.Visible);
+        // 左五胶囊 + 右"收起/双画面"按钮：宽度加起来不能超过窗口，否则按钮被压住。
+        check("status_row_no_overlap",()=>statusRow.Right<=statusRight.Left,
+            "pillsRight="+statusRow.Right+" buttonsLeft="+statusRight.Left);
         // DrawToBitmap renders native ListViews oddly; the reliable check is the
         // layout itself: the table must start below the hint row.
         check("joint_table_below_hint",()=>jointTable.Top>=drawerHint.Bottom,
             "tableTop="+jointTable.Top+" hintBottom="+drawerHint.Bottom);
+        check("joint_header_visible",()=>JointHeaderVisible(),JointHeaderDetail());
+        // 第二画面标题栏只有 200 多像素，标题+下拉框一起放时标题会被硬截断。
+        // 截断的标题等于没标题（"骨骼（黑底，同"），所以要么放得下、要么换成短标题。
+        check("pane_caption_fits",()=>paneCaption.PreferredWidth<=paneCaption.Width+1,
+            "need="+paneCaption.PreferredWidth+" have="+paneCaption.Width+" text="+paneCaption.Text);
         if(jointTable.Items.Count>0){jointTable.Items[0].Selected=true;HighlightSelectedJoint();}
         check("joint_highlight_no_throw",()=>lastJointRows.Count==jointRows,"");
         string csvBefore=null;
@@ -577,6 +646,28 @@ public partial class StationForm {
         check("roi_save_json",()=>roiJsonOk,"");
         ToggleRoiEdit();Application.DoEvents();
         check("roi_editor_exit",()=>!roiEditing&&roiPanel!=null&&!roiPanel.Visible,"");
+        // 窄窗口回归：现场笔记本 1366×768 或用户把窗口拖到很小的时候，标题块、
+        // 五列列宽、抽屉提示行都不许溢出。这几处以前都是写死坐标/比例，只有窗口
+        // 变窄才暴露，正常尺寸下自检看不出来。
+        var normalSize=Size;
+        string narrowDetail="";
+        bool narrowOk=false;
+        try{
+            Size=new Size(860,560);Application.DoEvents();PerformLayout();Application.DoEvents();
+            FitHeader();SizeJointColumns();FitDrawerHint();Application.DoEvents();
+            int narrowSum=0;foreach(ColumnHeader column in jointTable.Columns)narrowSum+=column.Width;
+            bool brandOk=brandSubtitle.Left>=brandTitle.Right;
+            bool colsOk=narrowSum<=jointTable.ClientSize.Width-2;
+            bool statusOk=statusRow.Right<=statusRight.Left;
+            bool hintOk=TextRenderer.MeasureText(drawerHint.Text,drawerHint.Font,
+                new Size(Math.Max(140,drawerHint.Width),int.MaxValue),TextFormatFlags.WordBreak).Height<=drawerHint.Height+1;
+            narrowOk=brandOk&&colsOk&&statusOk&&hintOk;
+            narrowDetail="sum="+narrowSum+" client="+jointTable.ClientSize.Width+" brand="+brandOk
+                +" status="+statusOk+" hint="+hintOk+" win="+Width+"x"+Height;
+            UiShot(directory,"ui_auto_narrow.png",this);
+        }catch(Exception error){narrowDetail="err="+error.Message;}
+        finally{try{Size=normalSize;Application.DoEvents();LayoutSplits();}catch(Exception){}}
+        check("narrow_window_layout",()=>narrowOk,narrowDetail);
         bool passed=checks.TrueForAll(item=>Convert.ToBoolean(item["ok"]));
         File.WriteAllText(Path.Combine(directory,"ui_autotest.json"),
             json.Serialize(new Dictionary<string,object>{{"passed",passed},{"checks",checks},
