@@ -2,8 +2,9 @@
 $ErrorActionPreference='Stop'
 $sourceRoot=Split-Path $PSScriptRoot
 if(!$Output){$Output=Join-Path (Split-Path $sourceRoot) 'rebuilt'}
-$baseFolder=Join-Path (Split-Path $sourceRoot) 'files'
-if(!$BaseExe -and !(Test-Path (Join-Path $baseFolder 'runtime/python.exe'))){$candidate=Join-Path (Split-Path $sourceRoot) 'MS01_Workstation.exe';if(Test-Path $candidate){$BaseExe=$candidate}else{$BaseExe=Join-Path (Split-Path $sourceRoot) 'outputs\performance30\MS01_FluidPreview.exe'}}
+$baseFolder=Split-Path $sourceRoot
+$realBase=Split-Path $sourceRoot
+if(!$BaseExe -and !(Test-Path (Join-Path $baseFolder 'runtime/python.exe')) -and !(Test-Path (Join-Path $realBase 'runtime/python.exe'))){$candidate=Join-Path $realBase 'MS01_Workstation.exe';if(Test-Path $candidate){$BaseExe=$candidate}else{$BaseExe=Join-Path $realBase 'outputs\performance30\MS01_FluidPreview.exe'}}
 if($BaseExe){$BaseExe=[IO.Path]::GetFullPath($BaseExe)}
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
 $Output=[IO.Path]::GetFullPath($Output)
@@ -69,6 +70,8 @@ try{
     $workspace=@{folders=@(@{name='MS01 source';path='source'});settings=@{'files.exclude'=@{'**/__pycache__'=$true;'**/*.exe'=$true;'**/*.obj'=$true}}}|ConvertTo-Json -Depth 5
     [IO.File]::WriteAllText((Join-Path $Output 'MS01_Workstation.code-workspace'),$workspace,$utf8)
     Add-Text ($prefix+'config/station.json') '{"camera_transport":"usb","camera_fps":0,"remote_url":"","temperature_capability":"not_provided","preview_target_fps":30}'
+    # 双画面（A 方案核心卖点）默认开；不继承打包机上的临时开关状态。
+    Add-Text ($prefix+'config/dual_pane.txt') 'on'
     $manifest=New-Object 'System.Collections.Generic.List[string]'
     foreach($entry in @($zip.Entries | Sort-Object FullName)){
         if($entry.FullName -eq $prefix+'SHA256SUMS.txt' -or $entry.FullName.EndsWith('/')){continue}
