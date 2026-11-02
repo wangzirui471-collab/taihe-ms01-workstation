@@ -63,7 +63,11 @@ public partial class StationForm : Form {
             if(split!=null&&split.Width>700){
                 split.Panel1MinSize=Math.Min(340,split.Width-300);
                 split.Panel2MinSize=Math.Min(280,split.Width-360);
-                int panel2=DualPaneVisible()?380:470;
+                // 右抽屉按窗口宽度走比例（不是写死 380）：窗口越大，抽屉和数据表跟着
+                // 变宽，列名/单位不会被挤；窗口小的时候仍有 380 的保底。
+                int panel2=DualPaneVisible()
+                    ?Math.Max(380,Math.Min(440,(int)(split.Width*0.30f)))
+                    :Math.Max(470,Math.Min(560,(int)(split.Width*0.36f)));
                 int want=split.Width-split.SplitterWidth-panel2;
                 if(want>=split.Panel1MinSize)split.SplitterDistance=want;
                 // 不刷新布局的话 dual.Width 滞后一步（还停在旧宽度），第二步算出来的
@@ -71,9 +75,11 @@ public partial class StationForm : Form {
                 split.PerformLayout();
             }
             if(dual!=null&&dual.Width>440&&!dual.Panel2Collapsed){
+                // 第二块画面同理：大窗口给它更多宽度（230 → 最多 320），全屏时看得清。
+                int pane2=Math.Max(230,Math.Min(320,(int)(dual.Width*0.26f)));
                 dual.Panel1MinSize=Math.Min(260,dual.Width-220);
                 dual.Panel2MinSize=Math.Min(180,dual.Width-300);
-                int want=dual.Width-dual.SplitterWidth-230;
+                int want=dual.Width-dual.SplitterWidth-pane2;
                 if(want<dual.Panel1MinSize)want=dual.Panel1MinSize;
                 int limit=dual.Width-dual.Panel2MinSize-dual.SplitterWidth;
                 if(want<=limit)dual.SplitterDistance=want;
@@ -142,7 +148,8 @@ public partial class StationForm : Form {
     }
     void BuildDrawer(){
         drawer.Dock=DockStyle.Fill;drawer.BackColor=Color.FromArgb(11,18,27);
-        var head=new Panel{Dock=DockStyle.Top,Height=58,BackColor=Color.FromArgb(19,33,46)};
+        drawerHead=new Panel{Dock=DockStyle.Top,Height=58,BackColor=Color.FromArgb(19,33,46)};
+        var head=drawerHead;
         tabJoint=DrawerTab("关节数据",92);tabJoint.Location=new Point(6,4);
         tabDepth=DrawerTab("深度图",80);tabDepth.Location=new Point(102,4);
         tabSkeleton=DrawerTab("黑底骨骼",92);tabSkeleton.Location=new Point(186,4);
@@ -159,7 +166,9 @@ public partial class StationForm : Form {
         recordToggle.Click+=(s,e)=>ToggleRecording();
         head.Controls.Add(tabJoint);head.Controls.Add(tabDepth);head.Controls.Add(tabSkeleton);head.Controls.Add(tabLog);
         head.Controls.Add(exportCsv);head.Controls.Add(recordToggle);
-        head.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+        // 这里千万不要再写 head.Anchor=...：给控件设 Anchor 会把 Dock 清成 None
+        // （实测 Bounds 里 dock=None），于是这条 58 px 的按钮栏就"浮"在内容层上面，
+        // 把下面的提示行压掉一半，表格也跟着往上顶。Dock=Top 本身就够用。
 
         drawerBody=new Panel{Dock=DockStyle.Fill};
         jointPanel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2};
@@ -238,6 +247,10 @@ public partial class StationForm : Form {
         if(split!=null)split.Panel2Collapsed=!open;
         toggleDrawer.Text=open?"收起 ▶":"展开 ◀";
         if(open&&drawerTab==0)RefreshJointTable(true);
+        // 收起/展开会改变可用宽度：不重算的话重新展开时 SplitterDistance 还是旧的，
+        // 抽屉可能只露出几十像素（窗口在收起期间变过大小就一定会踩到）。
+        LayoutSplits();
+        if(open)RefreshSecondPane(true);
     }
     bool DualPaneVisible(){return dual!=null&&!dual.Panel2Collapsed;}
     // 关节表列宽：按可用宽度分配，状态列吃剩余。抽屉被拖窄或双画面挤掉宽度时
@@ -260,12 +273,17 @@ public partial class StationForm : Form {
         prefer[1]=Math.Max(DataWidth("0.90"),floor[1]);
         prefer[2]=Math.Max(62,floor[2]);
         prefer[3]=Math.Max(stateNeed,floor[3]);
-        prefer[4]=Math.Max(DataWidth("捏取"),floor[4]);
+        prefer[4]=Math.Max(DataWidth("177°平"),floor[4]);
         int[] widths=new int[5];
         for(int i=0;i<5;i++)widths[i]=prefer[i];
         int used=0;foreach(int value in widths)used+=value;
         if(used<avail){
-            widths[3]+=avail-used;
+            // 余量不是全塞给"状态"：抽屉变宽以后距离列能放下"234 → 23 cm*"、
+            // 角度列能放下"177°平"，按 6:2:2 分，剩下的一点零头留给状态列。
+            int extra=avail-used;
+            int toState=extra*6/10,toDistance=extra*2/10,toAngle=extra*2/10;
+            widths[3]+=toState;widths[2]+=toDistance;widths[4]+=toAngle;
+            widths[3]+=extra-toState-toDistance-toAngle;
         }else if(used>avail){
             int over=used-avail;
             int[] order=new int[]{4,1,3,2,0};      // 先压角度、可见性，最后才动关节名
@@ -374,7 +392,7 @@ public partial class StationForm : Form {
     readonly ListView jointTable=new ListView();
     readonly TextBox drawerLog=new TextBox();
     readonly Label drawerHint=new Label();
-    TableLayoutPanel jointPanel; Panel drawerBody; SplitContainer split;
+    TableLayoutPanel jointPanel; Panel drawerBody,drawerHead; SplitContainer split;
     Button tabJoint,tabDepth,tabSkeleton,tabLog,toggleDrawer,recordToggle;
     readonly Panel rail=new Panel();
     Button[] railButtons;
@@ -590,6 +608,7 @@ public partial class StationForm : Form {
         paneCaption.AutoEllipsis=true;
         paneCaption.Resize+=(s,e)=>ApplyPaneCaption();
         var paneTip=new ToolTip();paneTip.SetToolTip(paneCaption,"第二块画面：开关在右上角（双画面），视图切换用右边的下拉框");
+        SetPaneCaption("深度图（SDK 原始值）");
         paneMode.Items.AddRange(new object[]{"深度图","骨骼（黑底）"});
         paneMode.DropDownStyle=ComboBoxStyle.DropDownList;paneMode.Dock=DockStyle.Right;
         paneMode.Width=112;paneMode.Margin=new Padding(0,3,4,3);
@@ -599,6 +618,9 @@ public partial class StationForm : Form {
             if(rightPaneMode.SelectedIndex!=paneMode.SelectedIndex)rightPaneMode.SelectedIndex=paneMode.SelectedIndex;
         };
         paneHeader.Controls.Add(paneCaption);paneHeader.Controls.Add(paneMode);
+        // 父容器 Resize 也要盯：Dock=Fill 的标签在父级重排时不一定先收到自己的
+        // Resize，只挂标签那一处会漏掉"窗口变化后标题没换回全称/短名"。
+        paneHeader.Resize+=(s,e)=>ApplyPaneCaption();
         panePicture.Dock=DockStyle.Fill;panePicture.BackColor=Theme.Viewport;panePicture.SizeMode=PictureBoxSizeMode.Zoom;
         paneHost=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(8,13,20),Padding=new Padding(0)};
         paneHost.Controls.Add(panePicture);paneHost.Controls.Add(paneHeader);
@@ -733,9 +755,19 @@ public partial class StationForm : Form {
     }
     void ClipTabStrip(){
         if(!tabs.IsHandleCreated)return;
-        var area=tabs.DisplayRectangle;
-        if(area.Width<=0||area.Height<=0)return;
-        tabs.Region=new Region(new Rectangle(area.X,area.Y,area.Width,area.Height));
+        // 这里绝对不能拿 DisplayRectangle 的宽高来算裁剪区：Resize 事件里它还是
+        // 上一次的尺寸，Region 就永远落后一步。表现是"把窗口拉大/最大化以后，整个
+        // 页面只剩左上角一小块"（双画面、抽屉、右侧切换器全在裁剪区外，看起来像
+        // 功能没了）。ClientSize 在 Resize 时已经是新值，只用它，只借 DisplayRect
+        // 的 Y 当作被压扁的页签条高度。
+        int strip=Math.Max(1,tabs.DisplayRectangle.Y);
+        Size client=tabs.ClientSize;
+        if(client.Width<=0||client.Height<=strip+2)return;
+        var area=new Rectangle(0,strip,client.Width,client.Height-strip);
+        var previous=tabs.Region;
+        tabs.Region=new Region(area);
+        // 每次 Resize 都 new 一个 Region，不释放旧的就是在漏 GDI 句柄。
+        if(previous!=null)previous.Dispose();
     }
     void StyleRail(){
         if(railButtons==null)return;

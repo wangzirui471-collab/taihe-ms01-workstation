@@ -129,6 +129,7 @@ static class Program {
             if(replay>=0&&replay+1<args.Length)return ReplayCheck(args[replay+1]);
             using(var form=new StationForm(root,source)){
                 int i=Array.IndexOf(args,"--ui-autotest");if(i>=0)return form.RunUiAutoTest(args[i+1])?0:1;
+                i=Array.IndexOf(args,"--ui-layout-probe");if(i>=0){form.RunLayoutProbe(args[i+1]);return 0;}
                 i=Array.IndexOf(args,"--ui-self-test");if(i>=0){form.SaveUiTest(args[i+1]);return 0;}
                 i=Array.IndexOf(args,"--ui-live-shot");if(i>=0){form.BeginLiveCapture(args[i+1],int.Parse(args[i+2]));Application.Run(form);return 0;}
                 i=Array.IndexOf(args,"--ui-legacy-smoke");if(i>=0){form.BeginLegacySmoke(int.Parse(args[i+1]));Application.Run(form);return 0;}

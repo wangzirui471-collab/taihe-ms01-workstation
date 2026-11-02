@@ -249,8 +249,13 @@ public partial class StationForm {
         ApplyPaneCaption();
     }
     void ApplyPaneCaption(){
-        if(paneCaption==null||paneCaptionFull.Length==0)return;
-        paneCaption.Text=paneCaption.PreferredWidth<=paneCaption.Width-2?paneCaptionFull:paneCaptionBrief;
+        if(paneCaption==null)return;
+        // 用完整的标题文字去量，而不是量"当前显示的这段"——否则一旦切成短名，
+        // 再量自己就是"放得下"，永远回不到全称。
+        string full=paneCaptionFull.Length>0?paneCaptionFull:"深度图（SDK 原始值）";
+        string brief=paneCaptionBrief.Length>0?paneCaptionBrief:"深度";
+        int need=TextRenderer.MeasureText(full,paneCaption.Font).Width;
+        paneCaption.Text=need<=paneCaption.Width-8?full:brief;
     }
     void RefreshSkeletonPane(){
         // Old-style view: black canvas with body/hand skeleton only, no IR.

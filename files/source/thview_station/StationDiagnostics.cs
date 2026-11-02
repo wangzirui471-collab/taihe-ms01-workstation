@@ -14,6 +14,70 @@ using System.Text;
 using System.Windows.Forms;
 
 public partial class StationForm {
+    // 版面探针：把"窗口变大后各层容器到底拿了多大"写成 JSON，再抓两张窗口图。
+    // 只靠截图判断"谁没跟着长大"很容易看错（DrawToBitmap 还画不出原生控件），
+    // 所以这里直接读 Bounds。
+    public void RunLayoutProbe(string directory){
+        Directory.CreateDirectory(directory);
+        Show();Application.DoEvents();PerformLayout();Application.DoEvents();
+        var rows=new List<object>();
+        rows.Add(SnapLayout("normal"));
+        // 现场更常见的顺序：先手动把窗口拉大，再最大化/全屏。Region 之类的"裁切"
+        // 状态最容易在这种连续变化里停在上一次的大小上。
+        Size=new Size(1400,820);for(int i=0;i<5;i++){Application.DoEvents();System.Threading.Thread.Sleep(30);}
+        rows.Add(SnapLayout("resized-1400"));
+        WindowState=FormWindowState.Maximized;
+        for(int i=0;i<10;i++){Application.DoEvents();System.Threading.Thread.Sleep(40);}
+        // 注意：这里故意不调用 PerformLayout()。加一句就会把"最大化后没重排"的
+        // 故障掩盖掉（探针自己把版面修好了，现场却不会）。
+        rows.Add(SnapLayout("maximized-raw"));
+        UiShot(directory,"probe_max_raw.png",this);
+        PerformLayout();Application.DoEvents();
+        rows.Add(SnapLayout("maximized-after-performlayout"));
+        WindowState=FormWindowState.Normal;
+        File.WriteAllText(Path.Combine(directory,"layout_probe.json"),
+            json.Serialize(rows),new UTF8Encoding(false));
+    }
+    Dictionary<string,object> SnapLayout(string label){
+        var map=new Dictionary<string,object>();
+        map["label"]=label;
+        map["windowState"]=WindowState.ToString();
+        map["client"]=ClientSize.Width+"x"+ClientSize.Height;
+        map["bounds"]=Bounds.ToString();
+        int index=0;
+        foreach(Control child in Controls)
+            map["child"+(index++)]=child.GetType().Name+" dock="+child.Dock+" "+child.Bounds;
+        if(tabs.Parent!=null)map["tabsHost"]=tabs.Parent.Bounds.ToString();
+        map["tabs"]=tabs.Bounds+" display="+tabs.DisplayRectangle;
+        map["rail"]=rail.Bounds.ToString();
+        map["split"]=split.Bounds+" p1="+split.Panel1.Width+" p2="+split.Panel2.Width+" dist="+split.SplitterDistance;
+        map["dual"]=dual.Bounds+" collapsed="+dual.Panel2Collapsed+" p1="+dual.Panel1.Width+" p2="+dual.Panel2.Width;
+        map["drawer"]=drawer.Bounds+" visible="+drawer.Visible;
+        map["paneHost"]=paneHost.Bounds.ToString();
+        map["paneCaption"]=paneCaption.Bounds+" text="+paneCaption.Text;
+        map["paneMode"]=paneMode.Bounds.ToString();
+        map["jointTable"]=jointTable.Bounds+" client="+jointTable.ClientSize;
+        map["drawerHint"]=drawerHint.Bounds+" visible="+drawerHint.Visible+" rowH="+
+            (jointPanel==null||jointPanel.RowStyles.Count==0?0:jointPanel.RowStyles[0].Height)+
+            " text="+drawerHint.Text.Length+"ch";
+        int childIndex=0;
+        foreach(Control child in drawer.Controls)
+            map["drawerChild"+(childIndex++)]=child.GetType().Name+" dock="+child.Dock+" "+child.Bounds;
+        if(drawerBody!=null&&jointPanel!=null)
+            map["jointPanel"]=jointPanel.Bounds+" rowCount="+jointPanel.RowStyles.Count;
+        // TabControl 被 Region 裁过（用来藏页签条）：Region 一旦停在小尺寸，整个
+        // 页面就只会在左上角那一块里画出来 —— 看起来就是"全屏后内容只有一小块"。
+        string region="null";
+        try{
+            if(tabs.Region!=null)
+                using(var g=tabs.CreateGraphics()){
+                    var r=tabs.Region.GetBounds(g);
+                    region=r.ToString()+" client="+tabs.ClientSize;
+                }
+        }catch(Exception error){region="err="+error.Message;}
+        map["tabRegion"]=region;
+        return map;
+    }
     public void SaveUiTest(string directory){Directory.CreateDirectory(directory);Show();Application.DoEvents();PerformLayout();Refresh();Application.DoEvents();
         using(var bitmap=new Bitmap(Width,Height)){DrawToBitmap(bitmap,new Rectangle(0,0,Width,Height));bitmap.Save(Path.Combine(directory,"station_ui.png"),ImageFormat.Png);}
         if(!connect.Enabled||disconnect.Enabled||tabs.TabPages.Count<2)throw new Exception("UI state self-test failed");
@@ -220,7 +284,8 @@ public partial class StationForm {
         SetDrawerOpen(false);Application.DoEvents();
         check("side_panel_collapse",()=>split.Panel2Collapsed,"");
         SetDrawerOpen(true);Application.DoEvents();
-        check("side_panel_restore",()=>!split.Panel2Collapsed,"");
+        check("side_panel_restore",()=>!split.Panel2Collapsed&&drawer.Width>=340,
+            "drawerW="+drawer.Width);
         RefreshJointTable(true);
         int jointRows=jointTable.Items.Count;
         check("joint_table_rows",()=>jointRows>=33,"rows="+jointRows);
@@ -330,6 +395,12 @@ public partial class StationForm {
         check("joint_table_below_hint",()=>jointTable.Top>=drawerHint.Bottom,
             "tableTop="+jointTable.Top+" hintBottom="+drawerHint.Bottom);
         check("joint_header_visible",()=>JointHeaderVisible(),JointHeaderDetail());
+        // 抽屉顶部按钮栏必须是 Dock=Top：设过 Anchor 会把它变成浮动面板，
+        // 直接压在提示行和表格上（本轮用户报的"数据面板看着乱"就是这个）。
+        check("drawer_head_docked",()=>drawerHead!=null&&drawerHead.Dock==DockStyle.Top
+            &&drawerBody!=null&&drawerBody.Top>=drawerHead.Height-1,
+            "dock="+(drawerHead==null?"null":drawerHead.Dock.ToString())
+            +" headH="+(drawerHead==null?0:drawerHead.Height)+" bodyTop="+(drawerBody==null?0:drawerBody.Top));
         // 第二画面标题栏只有 200 多像素，标题+下拉框一起放时标题会被硬截断。
         // 截断的标题等于没标题（"骨骼（黑底，同"），所以要么放得下、要么换成短标题。
         check("pane_caption_fits",()=>paneCaption.PreferredWidth<=paneCaption.Width+1,
@@ -653,6 +724,8 @@ public partial class StationForm {
         string narrowDetail="";
         bool narrowOk=false;
         try{
+            // 窗口被人最小化/抢焦点时 Size 会被系统改写，量出来的数就没意义。
+            if(WindowState!=FormWindowState.Normal){WindowState=FormWindowState.Normal;Application.DoEvents();}
             Size=new Size(860,560);Application.DoEvents();PerformLayout();Application.DoEvents();
             FitHeader();SizeJointColumns();FitDrawerHint();Application.DoEvents();
             int narrowSum=0;foreach(ColumnHeader column in jointTable.Columns)narrowSum+=column.Width;
@@ -668,6 +741,42 @@ public partial class StationForm {
         }catch(Exception error){narrowDetail="err="+error.Message;}
         finally{try{Size=normalSize;Application.DoEvents();LayoutSplits();}catch(Exception){}}
         check("narrow_window_layout",()=>narrowOk,narrowDetail);
+        // 画面自适应：LiveImageBox 把图像等比缩放到控件大小，所以只要 IR 画布跟着
+        // 窗口长，画面就跟着长。这条盯的是"画面区不随窗口走"这种退化。
+        var beforeScale=Size;
+        string scaleDetail="";
+        bool scaleOk=false;
+        try{
+            if(WindowState!=FormWindowState.Normal){WindowState=FormWindowState.Normal;Application.DoEvents();}
+            Size=new Size(1100,700);Application.DoEvents();PerformLayout();Application.DoEvents();
+            var small=picture.ClientSize;
+            Size=new Size(1560,940);
+            for(int i=0;i<6;i++){Application.DoEvents();System.Threading.Thread.Sleep(20);}
+            var big=picture.ClientSize;
+            scaleOk=big.Width>small.Width+80&&big.Height>small.Height+50;
+            scaleDetail="small="+small.Width+"x"+small.Height+" big="+big.Width+"x"+big.Height;
+        }catch(Exception error){scaleDetail="err="+error.Message;}
+        finally{try{Size=beforeScale;Application.DoEvents();LayoutSplits();}catch(Exception){}}
+        check("picture_area_scales",()=>scaleOk,scaleDetail);
+        // 全屏回归（用户现场报的 bug）：最大化后内容区必须铺满。
+        // 根因是 tabs 的裁剪 Region 落后一次 Resize，页面只在旧尺寸的框里画。
+        var beforeMax=WindowState;
+        string maxDetail="";
+        bool maxOk=false;
+        try{
+            WindowState=FormWindowState.Maximized;
+            for(int i=0;i<8;i++){Application.DoEvents();System.Threading.Thread.Sleep(30);}
+            int rw=0,rh=0;
+            if(tabs.Region!=null)using(var g=tabs.CreateGraphics()){var rr=tabs.Region.GetBounds(g);rw=(int)Math.Round(rr.Width);rh=(int)Math.Round(rr.Height);}
+            int cw=tabs.ClientSize.Width,chh=tabs.ClientSize.Height-tabs.DisplayRectangle.Y;
+            bool regionOk=Math.Abs(rw-cw)<=2&&Math.Abs(rh-chh)<=2;
+            bool hostOk=tabs.Parent!=null&&tabs.Parent.Width>=ClientSize.Width-200;
+            maxOk=regionOk&&hostOk;
+            maxDetail="region="+rw+"x"+rh+" client="+cw+"x"+chh+" host="+(tabs.Parent==null?0:tabs.Parent.Width)+" win="+ClientSize.Width;
+            UiShot(directory,"ui_auto_maximized.png",this);
+        }catch(Exception error){maxDetail="err="+error.Message;}
+        finally{try{WindowState=beforeMax;Application.DoEvents();}catch(Exception){}}
+        check("maximized_layout_fills",()=>maxOk,maxDetail);
         bool passed=checks.TrueForAll(item=>Convert.ToBoolean(item["ok"]));
         File.WriteAllText(Path.Combine(directory,"ui_autotest.json"),
             json.Serialize(new Dictionary<string,object>{{"passed",passed},{"checks",checks},
