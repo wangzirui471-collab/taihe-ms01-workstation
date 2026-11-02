@@ -564,6 +564,18 @@ public partial class StationForm {
             string preset=PerfPreset(out poseScale,out handEvery);
             string bodyKey=BodyModelKey();
             string handKey=HandModelKey();
+            bool useGpu=execDevice.SelectedIndex==1;
+            string wantedBody,wantedHand;
+            EffectiveModelKeys(useGpu,out wantedBody,out wantedHand);
+            if(wantedBody!=bodyKey){
+                Log("GPU 模式：人体模型由 "+bodyModel.Text+" 换成 YOLO26n-pose（MediaPipe 只有 CPU 实现）");
+                UiLog("GPU 模式下不跑 CPU 模型：人体已切到 YOLO26n-pose");
+                bodyKey=wantedBody;
+            }
+            if(wantedHand!=handKey){
+                Log("GPU 模式：手部模型换成 RTMPose（MediaPipe Hands 只有 CPU 实现）");
+                handKey=wantedHand;
+            }
             string args="-u "+Q(script)+" --native-capture --headless --rotate 180 --hand-budget 2"
                        +" --pose-conf "+poseConf.Value.ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)+" --pose-tracking 0.3 --keep-seconds 10"
                        +" --pose-scale "+poseScale+" --hand-every "+handEvery+" --hand-hits 1 --hold-ms 300 --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
@@ -582,7 +594,6 @@ public partial class StationForm {
                 Path.Combine(root,"app"),Path.Combine(root,"app","pose-win-deps"),
                 Path.Combine(root,"app","hand21-deps"),Path.Combine(root,"app","thview_station")}));
             SetStartEnv(start,"PYTHONIOENCODING","utf-8");
-            bool useGpu=execDevice.SelectedIndex==1;
             // "auto" prefers CUDA, then DirectML, but never silently claims a
             // GPU when only the CPU provider exists (viewer falls back to CPU).
             SetStartEnv(start,"MS01_EXECUTION_PROVIDER",useGpu?"auto":"cpu-test");
@@ -603,6 +614,51 @@ public partial class StationForm {
             state.Text="旧版后端启动中……\n相机取流后显示骨骼与手指。";
             Log("启动旧版后端："+python);
         }catch(Exception error){legacyProc=null;UiLog("本机识别失败："+error);Log(error.Message);MessageBox.Show(error.Message,"本机识别");}
+    }
+    // GPU 模式下不许再用 MediaPipe 的模型：它们只有 CPU 实现，选了 GPU 也是白选。
+    // 启动路径和自检都走这一处，别在两边各写一份判断。
+    void EffectiveModelKeys(bool useGpu,out string bodyKey,out string handKey){
+        bodyKey=BodyModelKey();handKey=HandModelKey();
+        if(!useGpu)return;
+        if(bodyKey.StartsWith("mp_"))bodyKey="yolo";
+        if(handKey=="mp_hands")handKey="rtmpose";
+    }
+    // 兜底清扫：关窗时 python / 采集子进程偶尔杀不干净（taskkill 超时、进程正好在
+    // 重启采集），界面关了它还在跑，文件也被占着。这里按"可执行文件路径"再扫一遍，
+    // 只认本项目 runtime\python.exe 与 app\ms01_capture_win.exe，不碰别人家的 python。
+    List<int> FindOwnedProcesses(){
+        var found=new List<int>();
+        try{
+            string pythonPath=Path.GetFullPath(Path.Combine(root,"runtime","python.exe"));
+            string capturePath=Path.GetFullPath(Path.Combine(root,"app","ms01_capture_win.exe"));
+            using(var searcher=new System.Management.ManagementObjectSearcher(
+                "SELECT ProcessId,ExecutablePath FROM Win32_Process WHERE Name='python.exe' OR Name='ms01_capture_win.exe'"))
+            foreach(System.Management.ManagementBaseObject item in searcher.Get()){
+                string exe=Convert.ToString(item["ExecutablePath"]);
+                if(exe==null||exe.Length==0)continue;
+                bool mine=string.Equals(exe,pythonPath,StringComparison.OrdinalIgnoreCase)
+                    ||string.Equals(exe,capturePath,StringComparison.OrdinalIgnoreCase);
+                if(!mine)continue;
+                int pid;
+                if(int.TryParse(Convert.ToString(item["ProcessId"]),out pid)&&pid!=Process.GetCurrentProcess().Id)found.Add(pid);
+            }
+        }catch(Exception error){Log("清扫进程失败（已忽略）："+error.Message);}
+        return found;
+    }
+    int KillLeftovers(){
+        int killed=0;
+        foreach(int pid in FindOwnedProcesses()){
+            try{
+                using(var process=Process.GetProcessById(pid)){
+                    process.Kill();
+                    process.WaitForExit(3000);
+                    killed++;
+                    Log("兜底清扫：已结束残留进程 pid="+pid+" "+process.ProcessName);
+                }
+            }catch(Exception){}
+        }
+        if(killed>0)UiLog("关闭时清理残留子进程 "+killed+" 个");
+        return killed;
     }
     void StopLegacy(){
         if(legacyRetryTimer!=null){try{legacyRetryTimer.Stop();legacyRetryTimer.Dispose();}catch(Exception){}legacyRetryTimer=null;}

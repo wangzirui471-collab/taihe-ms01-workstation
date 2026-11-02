@@ -27,7 +27,7 @@ public partial class StationForm : Form {
     int legacyBody,legacyHands,legacyFingers,legacyPeople;
     DateTime lastFpsAt=DateTime.MinValue,lastPreviewAt=DateTime.MinValue;
     int legacyRetries; bool legacyRetryPending; bool closing;
-    int lastCaptureRestarts; bool bodyIsRtmw; int faceMode=1;
+    int lastCaptureRestarts; bool bodyIsRtmw; int faceMode=2;
     FlowLayoutPanel badges;
     // 品牌标题与型号副标题：17 pt 的字比写死的位置宽，副标题写死在 (90,17) 时会压在
     // "泰合 Taihe" 上（截图里"Taihe"整段被盖住）。位置在 FitHeader 里按实际字宽算。
@@ -150,21 +150,24 @@ public partial class StationForm : Form {
         drawer.Dock=DockStyle.Fill;drawer.BackColor=Color.FromArgb(11,18,27);
         drawerHead=new Panel{Dock=DockStyle.Top,Height=58,BackColor=Color.FromArgb(19,33,46)};
         var head=drawerHead;
-        tabJoint=DrawerTab("关节数据",92);tabJoint.Location=new Point(6,4);
-        tabDepth=DrawerTab("深度图",80);tabDepth.Location=new Point(102,4);
-        tabSkeleton=DrawerTab("黑底骨骼",92);tabSkeleton.Location=new Point(186,4);
-        tabLog=DrawerTab("日志",62);tabLog.Location=new Point(282,4);
+        // 四个"关节数据/深度图/黑底骨骼/日志"按钮收成一个"视图 ▾"：点开才列出四项，
+        // 平时只占一个按钮的位置（用户要求：别把选项一个个摆出来）。
+        drawerView=DrawerTab(ViewTitle(0)+" ▾",148);drawerView.Location=new Point(6,4);
+        drawerViewMenu=new ContextMenuStrip();
+        for(int i=0;i<4;i++){
+            int index=i;
+            var item=new ToolStripMenuItem(ViewTitle(index));
+            item.Click+=(s,e)=>ShowDrawerTab(index);
+            drawerViewMenu.Items.Add(item);
+        }
+        drawerView.Click+=(s,e)=>drawerViewMenu.Show(drawerView,new Point(0,drawerView.Height));
         var exportCsv=DrawerTab("导出本帧数据",118);exportCsv.Location=new Point(6,31);
         // 收起/展开按钮在顶部状态行（BuildStatusRow 创建），这里只挂事件。
         recordToggle=DrawerTab("● 开始录制",112);recordToggle.Location=new Point(128,31);
-        tabJoint.Click+=(s,e)=>ShowDrawerTab(0);
-        tabDepth.Click+=(s,e)=>ShowDrawerTab(1);
-        tabSkeleton.Click+=(s,e)=>ShowDrawerTab(2);
-        tabLog.Click+=(s,e)=>ShowDrawerTab(3);
         exportCsv.Click+=(s,e)=>ExportJointCsv();
         toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
         recordToggle.Click+=(s,e)=>ToggleRecording();
-        head.Controls.Add(tabJoint);head.Controls.Add(tabDepth);head.Controls.Add(tabSkeleton);head.Controls.Add(tabLog);
+        head.Controls.Add(drawerView);
         head.Controls.Add(exportCsv);head.Controls.Add(recordToggle);
         // 这里千万不要再写 head.Anchor=...：给控件设 Anchor 会把 Dock 清成 None
         // （实测 Bounds 里 dock=None），于是这条 58 px 的按钮栏就"浮"在内容层上面，
@@ -213,14 +216,21 @@ public partial class StationForm : Form {
         // 拿它当页签记忆会让启动时抽屉停在黑底视图，用户找不到数据表。
         ShowDrawerTab(0);
     }
+    static string ViewTitle(int index){
+        switch(index){
+            case 1:return "深度图";
+            case 2:return "黑底骨骼";
+            case 3:return "日志";
+            default:return "关节数据";
+        }
+    }
     void ShowDrawerTab(int index){
         drawerTab=index;
         jointPanel.Visible=index==0;
         depthView.Visible=index==1||index==2;
         drawerLog.Visible=index==3;
         if(index==1||index==2){
-            // Both picture tabs drive the old mode selector, so the renderer and
-            // the persisted config keep one code path instead of two.
+            // 深度/骨骼两个视图共用右抽屉里的同一个画面控件，只切渲染模式。
             int wanted=index==1?0:1;
             if(rightPaneMode.SelectedIndex!=wanted)rightPaneMode.SelectedIndex=wanted;
             else{
@@ -229,18 +239,14 @@ public partial class StationForm : Form {
             }
         }
         if(index==3)drawerLog.Text=logs.Text;
-        StyleDrawerTab(tabJoint,index==0);
-        StyleDrawerTab(tabDepth,index==1);
-        StyleDrawerTab(tabSkeleton,index==2);
-        StyleDrawerTab(tabLog,index==3);
+        if(drawerView!=null)drawerView.Text=ViewTitle(index)+" ▾";
+        if(drawerViewMenu!=null)
+            for(int i=0;i<drawerViewMenu.Items.Count&&i<4;i++)
+                ((ToolStripMenuItem)drawerViewMenu.Items[i]).Checked=i==index;
         if(index==0)RefreshJointTable(true);
         try{Directory.CreateDirectory(Path.Combine(root,"config"));
             File.WriteAllText(Path.Combine(root,"config","right_pane.txt"),
                 index==1?"depth":(index==2?"skeleton":"data"));}catch(Exception){}
-    }
-    static void StyleDrawerTab(Button tab,bool selected){
-        tab.BackColor=selected?Theme.Accent:Color.FromArgb(24,40,57);
-        tab.ForeColor=selected?Color.FromArgb(6,12,18):Color.FromArgb(198,220,236);
     }
     void SetDrawerOpen(bool open){
         drawerOpen=open;
@@ -344,7 +350,6 @@ public partial class StationForm : Form {
         dualOpen=open;
         if(dual==null)return;
         try{dual.Panel2Collapsed=!open;}catch(Exception){}
-        if(dualToggle!=null)dualToggle.Text=open?"双画面 开":"双画面 关";
         if(persist){
             try{
                 Directory.CreateDirectory(Path.Combine(root,"config"));
@@ -360,13 +365,10 @@ public partial class StationForm : Form {
         LayoutSplits();
     }
     void LoadDualPane(){
-        bool open=true;
-        try{
-            string path=Path.Combine(root,"config","dual_pane.txt");
-            if(File.Exists(path))open=File.ReadAllText(path).Trim()!="off";
-        }catch(Exception){}
-        // 读配置时不回写：自检或只读目录都不该改掉操作员的选择。
-        SetDualPane(open,false);
+        // 第二块画面已停用：深度图/黑底骨骼并到右侧抽屉里，"视图 ▾"切换。
+        // 这里始终折叠，不看 config\dual_pane.txt —— 旧配置里是 on，会让中间
+        // 又冒出一条窄条。配置项保留只是为了不炸旧包。
+        SetDualPane(false,false);
     }
     System.Windows.Forms.Timer legacyRetryTimer;
     DateTime lastDepthStamp=DateTime.MinValue;
@@ -393,7 +395,8 @@ public partial class StationForm : Form {
     readonly TextBox drawerLog=new TextBox();
     readonly Label drawerHint=new Label();
     TableLayoutPanel jointPanel; Panel drawerBody,drawerHead; SplitContainer split;
-    Button tabJoint,tabDepth,tabSkeleton,tabLog,toggleDrawer,recordToggle;
+    Button drawerView,toggleDrawer,recordToggle;
+    ContextMenuStrip drawerViewMenu;
     readonly Panel rail=new Panel();
     Button[] railButtons;
     readonly Label deviceStatus=new Label();
@@ -417,7 +420,6 @@ public partial class StationForm : Form {
     readonly LiveImageBox panePicture=new LiveImageBox();
     readonly Label paneCaption=new Label();
     readonly Label infoBar=new Label();
-    Button dualToggle;
     bool dualOpen=true; DateTime lastStatusAt=DateTime.MinValue;
     readonly NumericUpDown poseConf=new NumericUpDown();
     readonly TrackBar displayConf=new TrackBar();
@@ -689,9 +691,9 @@ public partial class StationForm : Form {
             }catch(Exception error){Log("界面刷新异常（已忽略）："+error.Message);UiLog("定时器异常："+error.Message);}
         };
         tick.Start();
-        Application.ApplicationExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
-        AppDomain.CurrentDomain.ProcessExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
-        FormClosing+=(s,e)=>{closing=true;tick.Stop();StopLegacy();StopBlocking();ReleaseSession();ReleaseImage();};
+        Application.ApplicationExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{KillLeftovers();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
+        AppDomain.CurrentDomain.ProcessExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{KillLeftovers();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
+        FormClosing+=(s,e)=>{closing=true;tick.Stop();StopLegacy();KillLeftovers();StopBlocking();ReleaseSession();ReleaseImage();};
         LoadDualPane();
         BuildRoiEditor();
         LoadLanguage();
@@ -724,9 +726,7 @@ public partial class StationForm : Form {
         // 按钮跟着整个面板一起消失，用户再也找不到入口（全屏后正是这样）。
         toggleDrawer=StatusButton("收起 ▶",88);
         toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
-        dualToggle=StatusButton("双画面 开",108);
-        dualToggle.Click+=(s,e)=>SetDualPane(!dualOpen);
-        right.Controls.Add(dualToggle);right.Controls.Add(toggleDrawer);
+        right.Controls.Add(toggleDrawer);
         host.Controls.Add(statusRow);host.Controls.Add(right);
         return host;
     }

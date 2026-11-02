@@ -317,29 +317,29 @@ public partial class StationForm {
         check("overlay_gesture_and_roi",()=>{string value=OverlayText();
             return value.Contains("比二")&&value.Contains("门口 2 人");},OverlayText());
 
-        // 双画面（A 方案的"双排展示"）：IR 与深度/骨骼并排常驻，抽屉收起也照常更新。
-        bool dualDefault=DualPaneVisible();
-        check("dual_pane_default_on",()=>dualDefault,"visible="+dualDefault);
-        SetDualPane(false,false);
-        bool dualCollapsed=!DualPaneVisible();
-        SetDualPane(true,false);
-        check("dual_pane_toggle",()=>dualCollapsed&&DualPaneVisible(),"collapsed="+dualCollapsed);
-        int savedPaneMode=rightPaneMode.SelectedIndex;
-        rightPaneMode.SelectedIndex=1;
-        RefreshSecondPane(true);
-        Application.DoEvents();
-        var secondPane=panePicture.Image as Bitmap;
-        int secondPixels=secondPane==null?0:UiNonBlack(secondPane);
-        check("dual_pane_renders",()=>secondPane!=null&&secondPixels>20,"pixels="+secondPixels);
+        // 第二块画面已停用：深度图/黑底骨骼并进右侧抽屉，用"视图 ▾"切换。
+        // 这里盯住三件事：中间不再有第二块画面、视图菜单有四项且能切换、抽屉能收能开。
+        check("second_pane_disabled",()=>dual!=null&&dual.Panel2Collapsed&&!DualPaneVisible(),
+            "collapsed="+(dual==null?"null":dual.Panel2Collapsed.ToString()));
+        check("drawer_view_menu",()=>drawerViewMenu!=null&&drawerViewMenu.Items.Count==4,
+            "items="+(drawerViewMenu==null?0:drawerViewMenu.Items.Count));
+        ShowDrawerTab(1);Application.DoEvents();
+        bool depthViewShown=depthView.Visible&&!jointPanel.Visible;
+        bool titleFollows=drawerView.Text.StartsWith("深度图");
+        ShowDrawerTab(2);Application.DoEvents();
+        bool skeletonViewShown=depthView.Visible&&rightPaneMode.SelectedIndex==1;
+        ShowDrawerTab(3);Application.DoEvents();
+        bool logViewShown=drawerLog.Visible&&!depthView.Visible;
+        ShowDrawerTab(0);Application.DoEvents();
+        check("drawer_view_switch",()=>depthViewShown&&titleFollows&&skeletonViewShown&&logViewShown,
+            "depth="+depthViewShown+" title="+titleFollows+" skeleton="+skeletonViewShown+" log="+logViewShown);
         bool savedDrawerState=drawerOpen;
         SetDrawerOpen(false);Application.DoEvents();
-        RefreshSecondPane(true);
-        var paneAfter=panePicture.Image as Bitmap;
-        int paneAfterPixels=paneAfter==null?0:UiNonBlack(paneAfter);
-        check("dual_pane_survives_drawer",()=>split.Panel2Collapsed&&paneAfterPixels>20,
-            "pixels="+paneAfterPixels+" drawerCollapsed="+split.Panel2Collapsed);
+        bool collapsedOk=split.Panel2Collapsed;
+        SetDrawerOpen(true);Application.DoEvents();
+        check("drawer_collapse_roundtrip",()=>collapsedOk&&!split.Panel2Collapsed&&drawer.Width>=340,
+            "collapsed="+collapsedOk+" width="+drawer.Width);
         SetDrawerOpen(savedDrawerState);
-        rightPaneMode.SelectedIndex=savedPaneMode;
         // A 方案的状态胶囊与底部信息条：必须真的有内容，不能是四个空壳。
         RefreshStatusPills(true);
         check("status_pills_and_info_bar",()=>camBadge.Text.Contains("相机")&&execBadge.Text.Contains("执行")
@@ -363,23 +363,14 @@ public partial class StationForm {
         check("info_bar_caliber_when_calibrated",()=>caliberText.Contains("三维距离可用"),caliberText);
 
         // 本轮修复的回归保护：全屏布局、右侧面板可见性、视图切换入口。
-        // 1) 第二画面标题栏必须带"深度图/骨骼（黑底）"切换器，且与右抽屉的状态同步。
-        bool paneModeSynced=paneMode.Items.Count==2&&paneMode.SelectedIndex==rightPaneMode.SelectedIndex;
-        paneMode.SelectedIndex=rightPaneMode.SelectedIndex==0?1:0;
-        bool paneModeDrives=rightPaneMode.SelectedIndex==paneMode.SelectedIndex;
-        paneMode.SelectedIndex=rightPaneMode.SelectedIndex==0?1:0;
-        check("pane_mode_selector",()=>paneModeSynced&&paneModeDrives,
-            "items="+paneMode.Items.Count+" synced="+paneModeSynced+" drives="+paneModeDrives);
+        // 1) 抽屉里的"视图 ▾"必须真的驱动右侧画面（上面 drawer_view_switch 已覆盖）。
         // 2) 收起/展开按钮不许长在抽屉里：抽屉收起后按钮也消失，就再也没有入口了。
         bool toggleOutsideDrawer=true;
         for(Control parent=toggleDrawer;parent!=null;parent=parent.Parent)if(parent==drawer){toggleOutsideDrawer=false;break;}
         check("drawer_toggle_outside_drawer",()=>toggleOutsideDrawer&&!toggleDrawer.IsDisposed,"insideDrawer="+(!toggleOutsideDrawer));
-        // 3) 窗口变化后两条分隔条必须仍在合法范围：右抽屉≥280、第二画面≥180，
-        //    否则 IR 会被挤成窄条、右侧面板被挤出可视区。
+        // 3) 窗口变化后右抽屉必须仍在合法范围（第二块画面已停用，不再参与分配）。
         int drawerWidth=split.Width-split.SplitterDistance-split.SplitterWidth;
-        int paneWidth=dual.Width-dual.SplitterDistance-dual.SplitterWidth;
-        check("split_right_panels_sized",()=>drawerWidth>=280&&paneWidth>=180,
-            "drawer="+drawerWidth+" pane="+paneWidth);
+        check("split_right_panels_sized",()=>drawerWidth>=280,"drawer="+drawerWidth);
         Application.DoEvents();
         check("drawer_hint_visible",()=>drawerHint.Visible&&drawerHint.Height>=18&&drawerHint.Text.Length>10,
             "hint="+drawerHint.Visible+" h="+drawerHint.Height+" w="+drawerHint.Width+" loc="+drawerHint.Location);
@@ -405,10 +396,6 @@ public partial class StationForm {
             &&drawerBody!=null&&drawerBody.Top>=drawerHead.Height-1,
             "dock="+(drawerHead==null?"null":drawerHead.Dock.ToString())
             +" headH="+(drawerHead==null?0:drawerHead.Height)+" bodyTop="+(drawerBody==null?0:drawerBody.Top));
-        // 第二画面标题栏只有 200 多像素，标题+下拉框一起放时标题会被硬截断。
-        // 截断的标题等于没标题（"骨骼（黑底，同"），所以要么放得下、要么换成短标题。
-        check("pane_caption_fits",()=>paneCaption.PreferredWidth<=paneCaption.Width+1,
-            "need="+paneCaption.PreferredWidth+" have="+paneCaption.Width+" text="+paneCaption.Text);
         if(jointTable.Items.Count>0){jointTable.Items[0].Selected=true;HighlightSelectedJoint();}
         check("joint_highlight_no_throw",()=>lastJointRows.Count==jointRows,"");
         string csvBefore=null;
@@ -475,7 +462,33 @@ public partial class StationForm {
             scaleCleared=depthScaleM==0;
         }catch(Exception){}
         check("depth_scale_from_config",()=>scaleRead&&scaleCleared,"read="+scaleRead+" cleared="+scaleCleared);
-        depthScaleM=savedScale;
+        // 关程序必须把子进程杀干净：起一个本项目 runtime 的 python 睡 60 秒，
+        // 兜底清扫之后它必须已经消失（就是用户在任务管理器里看到的那种残留）。
+        int sleeperPid=0;bool sweepKilled=false;
+        try{
+            string py=Path.Combine(root,"runtime","python.exe");
+            var psi=new ProcessStartInfo(py,"-c \"import time;time.sleep(60)\""){UseShellExecute=false,CreateNoWindow=true};
+            using(var sleeper=Process.Start(psi)){
+                sleeperPid=sleeper.Id;
+                System.Threading.Thread.Sleep(500);
+                KillLeftovers();
+                System.Threading.Thread.Sleep(200);
+                try{using(var again=Process.GetProcessById(sleeperPid)){sweepKilled=again.HasExited;}}catch(Exception){sweepKilled=true;}
+            }
+        }catch(Exception error){Log("清扫自检失败："+error.Message);}
+        check("leftover_sweep",()=>sweepKilled,"pid="+sleeperPid);
+        // GPU 模式下 MediaPipe（CPU 专用实现）必须被换掉，否则"选了 GPU 还在跑 CPU"。
+        int savedBodyIndex=bodyModel.SelectedIndex,savedHandIndex=handModel.SelectedIndex,savedExecIndex=execDevice.SelectedIndex;
+        string gpuBody="",gpuHand="";
+        try{
+            bodyModel.SelectedIndex=bodyKeys.IndexOf("mp_full");
+            handModel.SelectedIndex=handKeys.IndexOf("mp_hands");
+            execDevice.SelectedIndex=1;
+            EffectiveModelKeys(true,out gpuBody,out gpuHand);
+        }catch(Exception){}
+        check("gpu_skips_cpu_models",()=>gpuBody.Length>0&&!gpuBody.StartsWith("mp_")&&gpuHand=="rtmpose",
+            "body="+gpuBody+" hand="+gpuHand);
+        try{bodyModel.SelectedIndex=savedBodyIndex;handModel.SelectedIndex=savedHandIndex;execDevice.SelectedIndex=savedExecIndex;}catch(Exception){}        depthScaleM=savedScale;
         try{
             if(savedScale>0)File.WriteAllText(scaleCfg,savedScale.ToString("0.0000000"));
             else if(File.Exists(scaleCfg))File.Delete(scaleCfg);
