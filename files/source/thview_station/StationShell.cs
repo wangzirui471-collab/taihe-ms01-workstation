@@ -594,7 +594,7 @@ public partial class StationForm {
             string args="-u "+Q(script)+" --native-capture --headless --rotate 180 --hand-budget 2"
                        +" --pose-conf "+poseConf.Value.ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)+" --pose-tracking 0.3 --keep-seconds 10"
                        +" --pose-scale "+poseScale+" --hand-every "+handEvery+" --hand-hits 1 --hold-ms 300 --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
-                       +(bodyKey.StartsWith("mp_")?" --no-fallback":"")+(fps.SelectedIndex==0?"":" --camera-fps "+fps.Text);
+                       +(bodyKey.StartsWith("mp_")?" --no-fallback":"");
             args+=" --hand-backend "+(handKey=="mp_hands"?"mediapipe":"rtmpose");
             // 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
             // 选 YOLO 也有脸。默认每 2 帧跑一次，菜单里关掉就不跑，省 CPU。

@@ -924,7 +924,6 @@ public partial class StationForm : Form {
         perfMode.Items.AddRange(new object[]{"精细（全分辨率，手部每帧）","均衡（0.75 缩放，手部每 2 帧）","流畅（0.75 缩放，手部每 3 帧）"});
         perfMode.SelectedIndex=1;perfMode.DropDownStyle=ComboBoxStyle.DropDownList;Field(body,"性能档位（只影响速度）",perfMode);
         BuildModelSelectors(body);
-        fps.Items.AddRange(new object[]{"设备默认","30","15","10"});fps.SelectedIndex=0;fps.DropDownStyle=ComboBoxStyle.DropDownList;Field(body,"相机帧率（SDK 请求）",fps);
         execDevice.Items.AddRange(new object[]{"CPU（默认，稳定）","GPU（CUDA 优先，DirectML 回退）"});execDevice.SelectedIndex=0;execDevice.DropDownStyle=ComboBoxStyle.DropDownList;
         try{
             string deviceFile=Path.Combine(root,"config","execution_device.txt");
@@ -936,7 +935,7 @@ public partial class StationForm : Form {
             }catch(Exception){}
         };
         Field(body,"执行设备（本机识别）",execDevice);
-        body.Controls.Add(new Label{Text="GPU 需安装目录含 gpu-deps；不可用时自动回退 CPU 并在日志注明",Width=350,Height=22,ForeColor=Color.FromArgb(120,150,170),Font=new Font(Font.FontFamily,8f),Margin=new Padding(0,2,0,6)});
+        body.Controls.Add(new Label{Text="GPU 需要目录里有 gpu-deps；缺了会弹窗让你选「先用 CPU」或「取消启动」",Width=350,Height=22,ForeColor=Color.FromArgb(120,150,170),Font=new Font(Font.FontFamily,8f),Margin=new Padding(0,2,0,6)});
         poseConf.Minimum=.20m;poseConf.Maximum=.80m;poseConf.Increment=.05m;poseConf.DecimalPlaces=2;poseConf.Value=.40m;poseConf.Width=90;
         body.Controls.Add(new Label{Text="检测置信度（人体）",Width=350,Height=20,ForeColor=Color.FromArgb(130,160,180)});
         body.Controls.Add(poseConf);
@@ -970,7 +969,6 @@ public partial class StationForm : Form {
         handModel.DropDownStyle=ComboBoxStyle.DropDownList;
         AddBodyModel("mp_full","MediaPipe 完整版 full（33 点，默认）",ModelFile("app/pose_landmarker_full.task"));
         AddBodyModel("mp_lite","MediaPipe 轻量版 lite（33 点，更快更抖）",ModelFile("app/pose_landmarker_lite.task"));
-        AddBodyModel("mp_heavy","MediaPipe 重量版 heavy（33 点，最慢）",ModelFile("app/pose_landmarker_heavy.task"));
         AddBodyModel("yolo","YOLO26n-pose ONNX（COCO 17 点：无脚趾/脚跟、脸部只有鼻眼耳）",ModelFile("app/yolo26n-pose.onnx"));
         AddBodyModel("rtmw","RTMW 全身 133 点 ONNX（有脚跟/脚趾 + 面部 11 点，最全）",
             ModelFile("app/body-gpu-models/wholebody/model.onnx")&&ModelFile("app/body-gpu-models/person/model.onnx"));
