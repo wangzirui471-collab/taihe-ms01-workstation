@@ -30,6 +30,8 @@ public partial class StationForm : Form {
     int lastCaptureRestarts; bool bodyIsRtmw; int faceMode=2;
     // 隐私档位 0=全部 1=只露身体 2=只露手 3=仅骨架（config/privacy_mode.txt）
     int privacyMode=0;
+    // 聚焦：0=看全部，1..N=只看第 N 个人（按 people 顺序）。多人演示时用。
+    int focusPersonIndex;
     FlowLayoutPanel badges;
     // 品牌标题与型号副标题：17 pt 的字比写死的位置宽，副标题写死在 (90,17) 时会压在
     // "泰合 Taihe" 上（截图里"Taihe"整段被盖住）。位置在 FitHeader 里按实际字宽算。
@@ -189,7 +191,7 @@ public partial class StationForm : Form {
         // 平时只占一个按钮的位置（用户要求：别把选项一个个摆出来）。
         drawerView=DrawerTab(ViewTitle(0)+" ▾",148);drawerView.Location=new Point(6,4);
         drawerViewMenu=new ContextMenuStrip();
-        for(int i=0;i<4;i++){
+        for(int i=0;i<5;i++){
             int index=i;
             var item=new ToolStripMenuItem(ViewTitle(index));
             item.Click+=(s,e)=>ShowDrawerTab(index);
@@ -257,13 +259,14 @@ public partial class StationForm : Form {
             case 1:return "深度图";
             case 2:return "黑底骨骼";
             case 3:return "日志";
+            case 4:return "3D 骨骼";
             default:return "关节数据";
         }
     }
     void ShowDrawerTab(int index){
         drawerTab=index;
         jointPanel.Visible=index==0;
-        depthView.Visible=index==1||index==2;
+        depthView.Visible=index==1||index==2||index==4;
         drawerLog.Visible=index==3;
         if(index==1||index==2){
             // 深度/骨骼两个视图共用右抽屉里的同一个画面控件，只切渲染模式。
@@ -275,14 +278,31 @@ public partial class StationForm : Form {
             }
         }
         if(index==3)drawerLog.Text=logs.Text;
+        if(index==4){Refresh3DPane();lastDepthStamp=DateTime.MinValue;Wire3DDrag();}
         if(drawerView!=null)drawerView.Text=Lang.T(ViewTitle(index))+" ▾";
         if(drawerViewMenu!=null)
-            for(int i=0;i<drawerViewMenu.Items.Count&&i<4;i++)
+            for(int i=0;i<drawerViewMenu.Items.Count&&i<5;i++)
                 ((ToolStripMenuItem)drawerViewMenu.Items[i]).Checked=i==index;
         if(index==0)RefreshJointTable(true);
         try{Directory.CreateDirectory(Path.Combine(root,"config"));
             File.WriteAllText(Path.Combine(root,"config","right_pane.txt"),
-                index==1?"depth":(index==2?"skeleton":"data"));}catch(Exception){}
+                index==1?"depth":(index==2?"skeleton":(index==4?"3d":"data")));}catch(Exception){}
+    }
+    bool threeDWireDone;Point threeDLast;
+    void Wire3DDrag(){
+        if(threeDWireDone||depthView==null)return;
+        threeDWireDone=true;
+        depthView.MouseDown+=(s,e)=>{if(drawerTab==4)threeDLast=e.Location;};
+        depthView.MouseMove+=(s,e)=>{
+            if(drawerTab!=4||e.Button!=MouseButtons.Left)return;
+            Station3D.Yaw+=(e.X-threeDLast.X)*0.5f;
+            Station3D.Pitch+=(e.Y-threeDLast.Y)*0.5f;
+            if(Station3D.Pitch>80)Station3D.Pitch=80;
+            if(Station3D.Pitch<-80)Station3D.Pitch=-80;
+            threeDLast=e.Location;
+            Refresh3DPane();
+        };
+        depthView.MouseDoubleClick+=(s,e)=>{if(drawerTab==4){Station3D.ResetView();Refresh3DPane();}};
     }
     void SetDrawerOpen(bool open){
         drawerOpen=open;
@@ -546,6 +566,31 @@ public partial class StationForm : Form {
                 UiLog("privacy mode -> "+PrivacyKeys[index]);};
             privacyItem.DropDownItems.Add(sub);
         }
+        // OSC 输出：把关键点发给 TouchDesigner / Max / VSeeFace 之类的外部软件
+        var oscItem=new ToolStripMenuItem(Lang.T("OSC 输出（UDP）")){CheckOnClick=true};
+        oscItem.CheckedChanged+=(s2,e2)=>{
+            StationOsc.Enabled=oscItem.Checked;
+            if(!oscItem.Checked)StationOsc.Close();
+            UiLog(StationOsc.Enabled
+                ?"OSC output ON -> "+StationOsc.Host+":"+StationOsc.Port
+                :"OSC output OFF");};
+        // 聚焦：多人时只看某一个人（再点一次取消）
+        var focusItem=new ToolStripMenuItem(Lang.T("聚焦下一人"));
+        focusItem.Click+=(s2,e2)=>{
+            int count=FocusablePersonCount();
+            if(count==0){UiLog("没有可聚焦的人");return;}
+            focusPersonIndex=(focusPersonIndex+1)%(count+1);
+            focusItem.Text=Lang.T(focusPersonIndex==0?"聚焦下一人":"取消聚焦（当前 #"+focusPersonIndex+"）");
+            UiLog("focus person index = "+focusPersonIndex+" (0 = all)");
+            RefreshJointTable(true);};
+        viewMenu.DropDownItems.Add(oscItem);
+        viewMenu.DropDownItems.Add(focusItem);
+        // 背景替换（隐私增强）：用深度把人从原图抹掉，只留背景+骨架
+        var bgItem=new ToolStripMenuItem(Lang.T("背景替换（抹掉人）")){CheckOnClick=true};
+        bgItem.CheckedChanged+=(s2,e2)=>{BackgroundRemoval=bgItem.Checked;
+            UiLog(BackgroundRemoval?"background removal ON (depth-masked)":"background removal OFF");};
+        viewMenu.DropDownItems.Add(new ToolStripSeparator());
+        viewMenu.DropDownItems.Add(bgItem);
         viewMenu.DropDownItems.Add(new ToolStripSeparator());
         viewMenu.DropDownItems.Add(privacyItem);
         LoadPrivacyMode();ApplyPrivacyMode();UpdatePrivacyMenu(privacyItem);

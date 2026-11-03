@@ -605,6 +605,23 @@ def hand_render_people(people, hand_sources):
     return rendered
 
 
+_prev_people_for_actions = None
+_action_last_time = 0.0
+_action_dt = 0.0
+
+
+def _actions_for(people, prev_people, dt):
+    """把 (pid, pose33, _) 三元组转成 {id: Action}。失败也不影响主流程。"""
+    try:
+        from action_rules import classify_all
+        rows = [dict(id=pid, pose33=arr.tolist()) for pid, arr, _ in people]
+        result = classify_all(rows, prev_people, dt)
+        return {k: dict(code=v.code, label=v.label, confidence=v.confidence, reason=v.reason)
+                for k, v in result.items()}
+    except Exception:
+        return {}
+
+
 def render_classic(rgb, people, mirror, numbers, status, hand_sources=None, hands21=None):
     people=[(pid,renderable_pose(arr),det) for pid,arr,det in people]
     rendered=hand_render_people(people,hand_sources or {})
@@ -1366,6 +1383,8 @@ def main():
                                  hands21=hands21, hand_render_valid_indices={},
                                  body_counts=engine.last_counts,
                                  ir_quality=quality,
+                                 # 规则式动作（举手/下蹲/行走/挥手/站立）：从已有33点判，不加模型。
+                                 actions=_actions_for(people, _prev_people_for_actions, _action_dt),
                                  # 面部是独立模型的结果，classic 模式也要发布（选 YOLO 才有脸）。
                                  faces=[dict(person_id=d.get('person_id'),part=d.get('part'),
                                              points=d['points'].tolist())
@@ -1445,6 +1464,8 @@ def main():
                     # the IR, the depth of that packet and the keypoints inferred
                     # from it. Hooking any earlier would let a replay pair a
                     # skeleton with a neighbour frame's depth.
+                    globals()['_prev_people_for_actions'] = [
+                        dict(id=pid, pose33=arr.tolist()) for pid, arr, _ in people]
                     if recorder is not None and recorder.state=='recording':
                         # 隐私档：不落 IR 原图与深度（ir.bin 能辨识人，是最敏感的一路）。
                         store_images = args.privacy == 'full'

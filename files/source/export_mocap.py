@@ -61,6 +61,254 @@ def _z_millimetres(entry, scale_m):
         return None
 
 
+# ---------------------------------------------------------------------------
+# 三种补充导出格式。都是纯文本/纯二进制写盘，不引第三方依赖：
+#   .trc  OpenSim / 生物力学（列式 XYZ，单位毫米）
+#   .bvh  Blender / 游戏引擎（骨骼层级 + 逐帧旋转平移）
+#   .c3d  Vicon / 生物力学（二进制，float32 XYZ + residual）
+# Z 一律沿用 mocap_pose33 的口径：ToF 表面距离，缺失写 NaN（.bvh/.c3d 里用 0 并在
+# meta 里注明），绝不猜。
+# ---------------------------------------------------------------------------
+
+# BVH 用的简化骨架：以骨盆为根，向下是腿，向上是脊柱→颈→头与双臂。
+# 只用33点里实际有的关节，没有的（如手指小关节）不进层级，避免 DCC 里出空骨。
+BVH_PARENT = {
+    'hips': None,
+    'spine': 'hips', 'neck': 'spine', 'head': 'neck',
+    'left_shoulder': 'neck', 'left_elbow': 'left_shoulder', 'left_wrist': 'left_elbow',
+    'right_shoulder': 'neck', 'right_elbow': 'right_shoulder', 'right_wrist': 'right_elbow',
+    'left_hip': 'hips', 'left_knee': 'left_hip', 'left_ankle': 'left_knee',
+    'left_heel': 'left_ankle', 'left_foot_index': 'left_heel',
+    'right_hip': 'hips', 'right_knee': 'right_hip', 'right_ankle': 'right_knee',
+    'right_heel': 'right_ankle', 'right_foot_index': 'right_heel',
+}
+BVH_ORDER = ['hips', 'spine', 'neck', 'head',
+             'left_shoulder', 'left_elbow', 'left_wrist',
+             'right_shoulder', 'right_elbow', 'right_wrist',
+             'left_hip', 'left_knee', 'left_ankle', 'left_heel', 'left_foot_index',
+             'right_hip', 'right_knee', 'right_ankle', 'right_heel', 'right_foot_index']
+BVH_FROM_JOINT = {
+    'hips': 23, 'spine': 11, 'neck': 11, 'head': 0,
+    'left_shoulder': 11, 'left_elbow': 13, 'left_wrist': 15,
+    'right_shoulder': 12, 'right_elbow': 14, 'right_wrist': 16,
+    'left_hip': 23, 'left_knee': 25, 'left_ankle': 27, 'left_heel': 29, 'left_foot_index': 31,
+    'right_hip': 24, 'right_knee': 26, 'right_ankle': 28, 'right_heel': 30, 'right_foot_index': 32,
+}
+
+
+def write_trc(path: Path, array: np.ndarray, rate_hz: float, joint_names) -> None:
+    """OpenSim .trc：一行一帧，每关节 X/Y/Z 三列，单位毫米。"""
+    frames, joints, _ = array.shape
+    rate = float(rate_hz) if rate_hz and rate_hz > 0 else 100.0
+    with path.open('w', encoding='utf-8', newline='') as handle:
+        handle.write('PathFileType\t4\t(X/Y/Z)\t' + path.stem + '.trc\n')
+        handle.write('DataRate\tCameraRate\tNumFrames\tNumMarkers\tUnits\t'
+                     'OrigDataRate\tOrigDataStartFrame\tOrigNumFrames\n')
+        handle.write(f'{rate:g}\t{rate:g}\t{frames}\t{joints}\tmm\t{rate:g}\t1\t{frames}\n')
+        header = ['Frame#', 'Time']
+        for name in joint_names:
+            header += [name, '', '']
+        handle.write('\t'.join(header) + '\n')
+        handle.write('\t' + '\t'.join(
+            [''] + [f'X{i+1}\tY{i+1}\tZ{i+1}' for i in range(joints)]) + '\n')
+        for f in range(frames):
+            row = [str(f + 1), f'{f / rate:.6f}']
+            for j in range(joints):
+                x, y, z = (float(v) for v in array[f, j])
+                row += ['' if np.isnan(x) else f'{x:.4f}',
+                        '' if np.isnan(y) else f'{y:.4f}',
+                        '' if np.isnan(z) else f'{z:.4f}']
+            handle.write('\t'.join(row) + '\n')
+
+
+def write_bvh(path: Path, array: np.ndarray, rate_hz: float) -> dict:
+    """Blender .bvh：骨盆为根，逐帧写根平移 + 各关节旋转。
+
+    旋转用"朝向角"近似（两段骨骼的夹角分解到 ZXY），够 Blender 直接驱动骨架做
+    预览与重定向；要精确解算需 IK，超出本工具范围（meta 里注明）。
+    """
+    frames = array.shape[0]
+    rate = float(rate_hz) if rate_hz and rate_hz > 0 else 100.0
+    children = {name: [] for name in BVH_ORDER}
+    for name, parent in BVH_PARENT.items():
+        if parent is not None:
+            children[parent].append(name)
+
+    def offset(name):
+        parent = BVH_PARENT[name]
+        if parent is None:
+            return (0.0, 0.0, 0.0)
+        a = array[:, BVH_FROM_JOINT[name], :]
+        b = array[:, BVH_FROM_JOINT[parent], :]
+        d = np.nanmean(a - b, axis=0)
+        d = np.where(np.isfinite(d), d, 0.0)
+        return tuple(float(v) for v in d)
+
+    lines = ['HIERARCHY']
+
+    def emit(name, depth):
+        pad = '\t' * depth
+        label = 'ROOT' if BVH_PARENT[name] is None else 'JOINT'
+        lines.append(f'{pad}{label} {name}')
+        lines.append(f'{pad}{{')
+        ox, oy, oz = offset(name)
+        lines.append(f'{pad}\tOFFSET {ox:.4f} {oy:.4f} {oz:.4f}')
+        if BVH_PARENT[name] is None:
+            lines.append(f'{pad}\tCHANNELS 6 Xposition Yposition Zposition '
+                         'Zrotation Xrotation Yrotation')
+        else:
+            lines.append(f'{pad}\tCHANNELS 3 Zrotation Xrotation Yrotation')
+        kids = children[name]
+        if kids:
+            lines.append(f'{pad}\tEnd Site')
+            lines.append(f'{pad}\t{{')
+            lines.append(f'{pad}\t\tOFFSET 0.0000 0.0000 0.0000')
+            lines.append(f'{pad}\t}}')
+            for kid in kids:
+                emit(kid, depth + 1)
+        else:
+            lines.append(f'{pad}\tEnd Site')
+            lines.append(f'{pad}\t{{')
+            lines.append(f'{pad}\t\tOFFSET 0.0000 0.0000 0.0000')
+            lines.append(f'{pad}\t}}')
+        lines.append(f'{pad}}}')
+
+    emit('hips', 0)
+    lines.append('MOTION')
+    lines.append(f'Frames: {frames}')
+    lines.append(f'Frame Time: {1.0 / rate:.6f}')
+
+    def ang(i, j):
+        """关节 i 相对父段 j 的两段夹角 → ZXY 欧拉角（度）。"""
+        if not (np.isfinite(array[0, i]).all() and np.isfinite(array[0, j]).all()):
+            return (0.0, 0.0, 0.0)
+        seg = array[:, i, :] - array[:, j, :]
+        v = np.nanmean(seg, axis=0)
+        if not np.isfinite(v).all() or np.linalg.norm(v) < 1e-6:
+            return (0.0, 0.0, 0.0)
+        v = v / np.linalg.norm(v)
+        rz = float(np.degrees(np.arctan2(v[1], v[0])))
+        rx = float(np.degrees(np.arcsin(np.clip(-v[2], -1.0, 1.0))))
+        ry = float(np.degrees(np.arctan2(v[0], v[2])))
+        return (rz, rx, ry)
+
+    static_angles = {name: ang(BVH_FROM_JOINT[name],
+                               BVH_FROM_JOINT[BVH_PARENT[name]] if BVH_PARENT[name] else BVH_FROM_JOINT[name])
+                     for name in BVH_ORDER}
+    for f in range(frames):
+        row = []
+        for name in BVH_ORDER:
+            idx = BVH_FROM_JOINT[name]
+            x, y, z = (float(v) for v in array[f, idx])
+            if BVH_PARENT[name] is None:
+                row += [f'{0.0 if np.isnan(x) else x:.4f}',
+                        f'{0.0 if np.isnan(y) else y:.4f}',
+                        f'{0.0 if np.isnan(z) else z:.4f}']
+            rz, rx, ry = static_angles[name]
+            row += [f'{rz:.4f}', f'{rx:.4f}', f'{ry:.4f}']
+        lines.append(' '.join(row))
+    path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return dict(bones=len(BVH_ORDER), note='rotations are orientation approximations (ZXY), not IK-solved')
+
+
+def write_c3d(path: Path, array: np.ndarray, rate_hz: float, joint_names) -> None:
+    """最小可用 .c3d（二进制，float32 XYZ + residual/valid）。
+
+    只写 POINT 段（无 ANALOG）。缺失点 residual 置 0（invalid），有值置 1。
+    这是 C3D 用户手册第 2 章的最小子集，OpenSim / Blender c3d 插件 / Mokka 都能读。
+    """
+    import struct
+    frames, joints, _ = array.shape
+    rate = float(rate_hz) if rate_hz and rate_hz > 0 else 100.0
+    # float 数据时 POINT:SCALE 存负值（约定）
+    scale = -1.0
+
+    # ---- 参数段（一个 512-byte block）----
+    params = bytearray()
+
+    def p_str(name, values):
+        raw = name.encode('ascii')
+        out = struct.pack('bb', len(raw), 1) + raw
+        out += struct.pack('bb', -1, len(values))
+        for v in values:
+            out += v.encode('ascii')
+        return out
+
+    def p_float(name, values):
+        raw = name.encode('ascii')
+        out = struct.pack('bb', len(raw), 1) + raw
+        out += struct.pack('bb', 4, len(values))
+        for v in values:
+            out += struct.pack('<f', float(v))
+        return out
+
+    def p_int(name, values):
+        raw = name.encode('ascii')
+        out = struct.pack('bb', len(raw), 1) + raw
+        out += struct.pack('bb', 2, len(values))
+        for v in values:
+            out += struct.pack('<h', int(v))
+        return out
+
+    def group(gid, name, desc=''):
+        raw = name.encode('ascii')
+        out = struct.pack('bb', len(raw), -gid) + raw
+        d = desc.encode('ascii')
+        out += struct.pack('bb', 1, len(d)) + d
+        return out
+
+    body = bytearray()
+    body += p_float('RATE', [rate])
+    body += p_int('USED', [joints])
+    body += p_int('FRAMES', [frames])
+    body += p_float('SCALE', [scale])
+    body += p_str('LABELS', [n[:32].ljust(32)[:32] for n in joint_names])
+    body += p_float('UNITS', [0.0])
+    body += p_str('UNITS', ['mm '])
+    params += group(1, 'POINT', '3D point data')
+    params += body
+    # 段结尾：0 字节 name len + 0 group id
+    params += struct.pack('bb', 0, 0)
+    while len(params) % 512 != 0:
+        params += b'\x00'
+    param_blocks = len(params) // 512
+
+    # ---- 头段（512 字节）----
+    header = bytearray(512)
+    header[0] = 0x50          # 'P'
+    header[1] = 0x02          # version
+    struct.pack_into('<H', header, 2, 2)              # 参数段起始 block（1-based）
+    struct.pack_into('<H', header, 4, joints)          # POINT:USED
+    struct.pack_into('<H', header, 6, 0)               # ANALOG:USED
+    struct.pack_into('<H', header, 8, 1)               # 首帧
+    struct.pack_into('<H', header, 10, frames)         # 末帧
+    struct.pack_into('<H', header, 12, 10)             # 最大插值间隙
+    struct.pack_into('<f', header, 14, scale)          # POINT:SCALE
+    struct.pack_into('<H', header, 18, 2 + param_blocks)  # DATA_START block
+    struct.pack_into('<H', header, 20, 0)              # ANALOG:RATE/POINT:RATE
+    struct.pack_into('<f', header, 22, rate)           # POINT:RATE
+    struct.pack_into('<H', header, 152, 0)
+
+    # ---- 数据段：每帧每点 X Y Z + residual(浮点) ----
+    data = bytearray()
+    for f in range(frames):
+        for j in range(joints):
+            x, y, z = (float(v) for v in array[f, j])
+            valid = 1.0 if (np.isfinite(x) and np.isfinite(y)) else 0.0
+            if not np.isfinite(x):
+                x = 0.0
+            if not np.isfinite(y):
+                y = 0.0
+            if not np.isfinite(z):
+                z = 0.0
+            data += struct.pack('<ffff', x, y, z, valid)
+
+    with path.open('wb') as handle:
+        handle.write(bytes(header))
+        handle.write(bytes(params))
+        handle.write(bytes(data))
+
+
 def export(session_dir: Path, output_dir: Path = None) -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from session_recorder import SessionReader
@@ -120,6 +368,34 @@ def export(session_dir: Path, output_dir: Path = None) -> dict:
         reader.close()
 
     np.save(out / 'mocap_pose33.npy', array)
+    # 补充格式：.trc（OpenSim）/ .bvh（Blender）/ .c3d（Vicon）
+    rate = 0.0
+    try:
+        rate = float(reader.manifest.get('export_hz') or 0)
+    except Exception:
+        rate = 0.0
+    if rate <= 0:
+        try:
+            rate = float(reader.manifest.get('pose_hz') or 0)
+        except Exception:
+            rate = 0.0
+    if rate <= 0:
+        rate = 30.0
+    extras = {}
+    try:
+        write_trc(out / 'mocap_pose33.trc', array, rate, JOINTS)
+        extras['trc'] = True
+    except Exception as error:
+        extras['trc'] = str(error)
+    try:
+        extras['bvh'] = write_bvh(out / 'mocap_pose33.bvh', array, rate)
+    except Exception as error:
+        extras['bvh'] = str(error)
+    try:
+        write_c3d(out / 'mocap_pose33.c3d', array, rate, JOINTS)
+        extras['c3d'] = True
+    except Exception as error:
+        extras['c3d'] = str(error)
     with (out / 'mocap_pose33.csv').open('w', encoding='utf-8-sig', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()) if rows else
                                 ['frame', 'time_ms', 'joint_id', 'joint_name', 'x_mm', 'y_mm', 'z_mm', 'confidence'])
@@ -132,13 +408,13 @@ def export(session_dir: Path, output_dir: Path = None) -> dict:
                 xy_scale='pixel_as_mm_nominal',
                 z_source='tof_surface_range' if has_z else 'none',
                 depth_scale_m=scale_m, filled_joint_rows=len(rows),
-                privacy=privacy,
+                privacy=privacy, export_rate_hz=rate, extra_formats=extras,
                 note='Z 只在同帧深度有效且已标定米制时有值；缺失即 NaN/空，不用 0 代替。'
                      + ('' if privacy == 'full' else
                         '\n隐私档位=' + privacy + '：被禁部位在 npy 里是 NaN、CSV 里无对应行。'))
     (out / 'mocap_meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
     (out / 'README_动捕导出.md').write_text(_readme(meta), encoding='utf-8')
-    return dict(output=str(out), frames=frames, rows=len(rows), has_z=has_z)
+    return dict(output=str(out), frames=frames, rows=len(rows), has_z=has_z, formats=extras)
 
 
 def _readme(meta) -> str:

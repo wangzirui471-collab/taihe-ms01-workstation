@@ -52,7 +52,14 @@ static class Lang {
         A("TH-MS01 · 骨骼与指尖距离","TH-MS01 · Skeleton & fingertip range");
         A("文件","File"); A("显示","View"); A("语言 / Language","Language"); A("关于","About");
         A("泰合 Taihe","Taihe"); A("泰合 TH-MS01","Taihe TH-MS01"); A("运行日志","Runtime log");
-        A("深度","Depth"); A("骨骼","Skeleton");
+        A("深度","Depth"); A("骨骼","Skeleton"); A("3D 骨骼","3D Skeleton");
+        A("背景替换（抹掉人）","Background removal (hide person)");
+        A("OSC 输出（UDP）","OSC output (UDP)");
+        A("聚焦下一人","Focus next person");
+        A("拖动旋转 · 右键复位 · 正交投影","Drag to rotate · double-click resets · orthographic");
+        A(" · Z 未标定(按 2m)"," · Z uncalibrated (2m assumed)");
+        A(" · Z=ToF 测距"," · Z = ToF range");
+        A("等待骨骼数据…","Waiting for skeleton data...");
         // ---- 隐私档位（显示菜单）----
         A("隐私档位","Privacy"); A("全部","Full"); A("只露身体","Body only");
         A("只露手","Hands only"); A("仅骨架","Skeleton only");

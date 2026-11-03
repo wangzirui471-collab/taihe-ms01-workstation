@@ -380,7 +380,7 @@ public partial class StationForm {
         // 这里盯住三件事：中间不再有第二块画面、视图菜单有四项且能切换、抽屉能收能开。
         check("second_pane_disabled",()=>dual!=null&&dual.Panel2Collapsed&&!DualPaneVisible(),
             "collapsed="+(dual==null?"null":dual.Panel2Collapsed.ToString()));
-        check("drawer_view_menu",()=>drawerViewMenu!=null&&drawerViewMenu.Items.Count==4,
+        check("drawer_view_menu",()=>drawerViewMenu!=null&&drawerViewMenu.Items.Count==5,
             "items="+(drawerViewMenu==null?0:drawerViewMenu.Items.Count));
         ShowDrawerTab(1);Application.DoEvents();
         bool depthViewShown=depthView.Visible&&!jointPanel.Visible;
@@ -461,6 +461,29 @@ public partial class StationForm {
             if(advBackup!=null)File.WriteAllText(advPath,advBackup);
             else if(File.Exists(advPath))File.Delete(advPath);
         }catch(Exception){}
+        // ---- 新特性（第十四轮）：3D 视图 / OSC / 动作识别 / 背景替换 ----
+        // 3D 视图：切到第 5 项必须真的画出东西（不是空白）
+        int savedDrawerTab=drawerTab;
+        ShowDrawerTab(4);Application.DoEvents();
+        var view3d=depthPicture.Image as Bitmap;
+        int view3dPixels=view3d==null?0:UiNonBlack(view3d);
+        bool view3dHasAxes=view3dPixels>200;
+        check("view_3d_renders",()=>view3dHasAxes,"pixels="+view3dPixels);
+        ShowDrawerTab(savedDrawerTab);Application.DoEvents();
+        // 背景替换开关必须真的改状态
+        bool savedBg=BackgroundRemoval;
+        BackgroundRemoval=true;bool bgOn=BackgroundRemoval;
+        BackgroundRemoval=false;bool bgOff=!BackgroundRemoval;
+        BackgroundRemoval=savedBg;
+        check("background_removal_toggle",()=>bgOn&&bgOff,"on="+bgOn+" off="+bgOff);
+        // OSC 开关
+        bool savedOsc=StationOsc.Enabled;
+        StationOsc.Enabled=true;bool oscOn=StationOsc.Enabled;
+        StationOsc.Enabled=false;StationOsc.Close();bool oscOff=!StationOsc.Enabled;
+        StationOsc.Enabled=savedOsc;
+        check("osc_toggle",()=>oscOn&&oscOff,"on="+oscOn+" off="+oscOff);
+        // 聚焦字段存在（多人时循环，0=全部）
+        check("focus_person_field",()=>focusPersonIndex>=0,"index="+focusPersonIndex);
         // A 方案的状态胶囊与底部信息条：必须真的有内容，不能是四个空壳。
         RefreshStatusPills(true);
         check("status_pills_and_info_bar",()=>camBadge.Text.Contains("相机")&&execBadge.Text.Contains("执行")

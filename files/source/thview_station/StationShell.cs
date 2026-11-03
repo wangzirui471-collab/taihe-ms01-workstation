@@ -220,6 +220,8 @@ public partial class StationForm {
         }catch(Exception){return source;}
     }
     void RefreshRightPaneMode(){
+        if(drawerTab==4&&depthView.Visible)Refresh3DPane();
+        try{PushOsc();}catch(Exception){}
         if(rightPaneMode.SelectedIndex==1&&(depthView.Visible||DualPaneVisible()))RefreshSkeletonPane();
     }
     /// <summary>第二块画面（双画面）用的副本：源图仍归抽屉那边管，这里只复制。</summary>
@@ -256,6 +258,97 @@ public partial class StationForm {
         string brief=paneCaptionBrief.Length>0?paneCaptionBrief:"深度";
         int need=TextRenderer.MeasureText(full,paneCaption.Font).Width;
         paneCaption.Text=Lang.T(need<=paneCaption.Width-8?full:brief);
+    }
+    // 聚焦：数一下当前有几个人（供"聚焦下一人"循环）
+    int FocusablePersonCount(){
+        if(lastKeypoints==null)return 0;
+        object people;
+        if(!lastKeypoints.TryGetValue("people",out people)||!(people is System.Collections.IEnumerable)||people is string)return 0;
+        int n=0;
+        foreach(var item in (System.Collections.IEnumerable)people){n++;}
+        return n;
+    }
+    // OSC：每帧把关键点发出去（Enabled 时才发）
+    void PushOsc(){
+        if(!StationOsc.Enabled||lastKeypoints==null)return;
+        StationOsc.SendFrame(lastKeypoints);
+    }
+    // 3D 骨骼：用 ToF 深度当 Z，正交投影。见 Station3D.cs。
+    // ---- 背景替换（隐私增强）-------------------------------------------------
+    // 用 ToF 深度把"人"那一层从 IR 原图里抹掉，只留背景，再把骨架画上去。
+    // 这样原图里根本没有人 —— 比"不录原图"更进一步：现场实时画面也看不到人。
+    // 判定"人"用的是关节的原始深度值（range33.raw），不依赖米制标定。
+    public bool BackgroundRemoval;
+    void ApplyBackgroundRemoval(Bitmap frame){
+        if(!BackgroundRemoval||legacyDir==null||lastKeypoints==null)return;
+        try{
+            double personRaw=MedianPersonDepth(lastKeypoints);
+            if(personRaw<=0)return;
+            string path=Path.Combine(legacyDir,"latest_depth16.raw");
+            if(!File.Exists(path))return;
+            byte[] raw;
+            using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var memory=new MemoryStream()){stream.CopyTo(memory);raw=memory.ToArray();}
+            int expected=frame.Width*frame.Height*2;
+            if(raw.Length<expected)return;
+            double lo=personRaw*0.75, hi=personRaw*1.30;
+            // 用 LockBits + Marshal.Copy 而不是 unsafe 指针：本项目编译不开 /unsafe。
+            var rect=new Rectangle(0,0,frame.Width,frame.Height);
+            var data=frame.LockBits(rect,System.Drawing.Imaging.ImageLockMode.ReadWrite,
+                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try{
+                int stride=data.Stride;
+                byte[] pixels=new byte[stride*frame.Height];
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0,pixels,0,pixels.Length);
+                for(int y=0;y<frame.Height;y++){
+                    int row=y*stride;
+                    for(int x=0;x<frame.Width;x++){
+                        int di=(y*frame.Width+x)*2;
+                        double d=raw[di]|(raw[di+1]<<8);
+                        if(d>=lo&&d<=hi){
+                            int px=row+x*4;
+                            // 抹成暗灰，保留一点轮廓感但看不清是谁
+                            pixels[px]=(byte)(pixels[px]/4+18);
+                            pixels[px+1]=(byte)(pixels[px+1]/4+18);
+                            pixels[px+2]=(byte)(pixels[px+2]/4+18);
+                        }
+                    }
+                }
+                System.Runtime.InteropServices.Marshal.Copy(pixels,0,data.Scan0,pixels.Length);
+            }finally{frame.UnlockBits(data);}
+        }catch(Exception){}
+    }
+    /// <summary>取第一个人所有有效关节的深度中位数（SDK 原始单位）。</summary>
+    static double MedianPersonDepth(System.Collections.Generic.Dictionary<string,object> keypoints){
+        var values=new List<double>();
+        object people;
+        if(!keypoints.TryGetValue("people",out people)||!(people is System.Collections.IEnumerable)||people is string)return 0;
+        foreach(var item in (System.Collections.IEnumerable)people){
+            var person=item as Dictionary<string,object>;
+            if(person==null)continue;
+            object ranges;
+            if(!person.TryGetValue("range33",out ranges)||!(ranges is System.Collections.IEnumerable)||ranges is string)break;
+            foreach(var r in (System.Collections.IEnumerable)ranges){
+                var entry=r as Dictionary<string,object>;
+                if(entry==null)continue;
+                object v;
+                if(entry.TryGetValue("value",out v)&&v!=null){
+                    try{double d=Convert.ToDouble(v);if(d>0)values.Add(d);}catch(Exception){}
+                }else if(entry.TryGetValue("raw",out v)&&v!=null){
+                    try{double d=Convert.ToDouble(v);if(d>0)values.Add(d);}catch(Exception){}
+                }
+            }
+            break;
+        }
+        if(values.Count==0)return 0;
+        values.Sort();
+        return values[values.Count/2];
+    }
+    void Refresh3DPane(){
+        if(depthPicture==null)return;
+        var canvas=new Bitmap(640,480);
+        Station3D.Compose(canvas,lastKeypoints,useChinese);
+        var old=depthPicture.Image;depthPicture.Image=canvas;if(old!=null)old.Dispose();
     }
     void RefreshSkeletonPane(){
         // Old-style view: black canvas with body/hand skeleton only, no IR.
@@ -900,6 +993,7 @@ public partial class StationForm {
             using(var source=new MemoryStream(bytes))
             using(var loaded=Image.FromStream(source)){
                 var copy=new Bitmap(loaded);
+                if(BackgroundRemoval)ApplyBackgroundRemoval(copy);
                 var composed=StationRenderer.Compose(copy,keypoints,useChinese);
                 var shown=ApplyPaneViews(composed);
                 var old=picture.Image;picture.Image=shown;if(old!=null)old.Dispose();

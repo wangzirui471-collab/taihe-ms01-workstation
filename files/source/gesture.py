@@ -25,6 +25,58 @@ FINGERS = {
 }
 FINGER_NAMES = {'thumb': '拇指', 'index': '食指', 'middle': '中指', 'ring': '无名指', 'pinky': '小指'}
 
+# ---- 自定义手势（config/gestures.json）----------------------------------
+# 现场常有"比个赞""指向"这类本项目没有的手势。与其改代码，不如给一份 JSON：
+#   [{"name":"thumbs_up","label":"点赞","fingers":{"thumb":true,"index":false,
+#     "middle":false,"ring":false,"pinky":false},"confidence":0.82}]
+# fingers 里 true=必须伸直 / false=必须弯曲 / "any"=不限。缺省的键按 "any"。
+# 文件不存在或解析失败就退回内置 8 种，绝不因为配置写错把手势识别搞挂。
+_CUSTOM = None
+_CUSTOM_LOADED = False
+
+
+def load_custom_gestures(path=None):
+    """读 config/gestures.json。返回 (list, error)；文件不存在返回 ([], None)。"""
+    import json
+    global _CUSTOM, _CUSTOM_LOADED
+    if path is None:
+        import os
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            '..', 'config', 'gestures.json')
+    try:
+        with open(path, encoding='utf-8') as handle:
+            data = json.load(handle)
+        if not isinstance(data, list):
+            return [], 'gestures.json 顶层必须是数组'
+        out = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            fingers = item.get('fingers') or {}
+            out.append(dict(
+                name=str(item.get('name', 'custom')),
+                label=str(item.get('label', item.get('name', 'custom'))),
+                fingers={k: fingers.get(k, 'any') for k in ('thumb', 'index', 'middle', 'ring', 'pinky')},
+                pinch_max=float(item.get('pinch_max', 1e9)),
+                spread_min=float(item.get('spread_min', -1e9)),
+                confidence=float(item.get('confidence', 0.8)),
+            ))
+        _CUSTOM, _CUSTOM_LOADED = out, True
+        return out, None
+    except FileNotFoundError:
+        _CUSTOM, _CUSTOM_LOADED = [], True
+        return [], None
+    except Exception as error:
+        _CUSTOM, _CUSTOM_LOADED = [], True
+        return [], str(error)
+
+
+def custom_gestures():
+    global _CUSTOM_LOADED
+    if not _CUSTOM_LOADED:
+        load_custom_gestures()
+    return _CUSTOM or []
+
 # 伸直判据：腕-尖 距离必须明显大于 腕-近节 距离，且近节关节接近一条直线。
 EXTEND_RATIO = 1.12
 EXTEND_ANGLE = 150.0
@@ -102,6 +154,13 @@ def _thumb_state(points, hand_scale):
     return bend >= 135.0, spread
 
 
+def make_custom(custom, fingers, pinch, spread):
+    return Gesture(code=custom['name'], label=custom['label'], certain=True,
+                   confidence=round(custom['confidence'], 2), fingers=dict(fingers),
+                   reason=f'自定义手势 {custom["label"]}：手指状态与配置一致'
+                          f'（指尖距 {pinch:.2f} 手宽）')
+
+
 def classify(points):
     """points：21 个点（归一化或像素都行，内部只用比值）。"""
     if points is None or len(points) < 21:
@@ -129,6 +188,23 @@ def classify(points):
 
     spread = _dist(frames[FINGERS['index'][3]], frames[FINGERS['pinky'][3]]) / hand_scale
     pinch = _dist(frames[THUMB[3]], frames[FINGERS['index'][3]]) / hand_scale
+
+    up = [name for name in ('index', 'middle', 'ring', 'pinky') if fingers[name]]
+    count = len(up)
+
+    # 先试自定义手势：命中就直接返回，不走内置规则。
+    # 自定义里 finger 用 true/false/'any'，pinch_max/spread_min 可选做额外约束。
+    for custom in custom_gestures():
+        want = custom['fingers']
+        if any(want[k] != 'any' and bool(fingers[k]) != (want[k] is True) for k in want):
+            continue
+        if pinch > custom['pinch_max']:
+            continue
+        if spread < custom['spread_min']:
+            continue
+        if borderline:
+            continue
+        return make_custom(custom, fingers, pinch, spread)
 
     up = [name for name in ('index', 'middle', 'ring', 'pinky') if fingers[name]]
     count = len(up)

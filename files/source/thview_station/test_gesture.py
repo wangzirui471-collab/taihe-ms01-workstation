@@ -1,7 +1,8 @@
 """手势判定测试：用合成手部点集，确认规则真的按"哪几根手指伸直"走。"""
 import unittest
 
-from gesture import FINGERS, THUMB, WRIST, classify, classify_hands, summary
+from gesture import (FINGERS, THUMB, WRIST, classify, classify_hands, load_custom_gestures,
+                     custom_gestures, summary)
 
 # 手宽基准：腕(0.50,0.85) → 中指根(0.50,0.62)
 WRIST_PT = (0.50, 0.85)
@@ -39,6 +40,10 @@ def hand(extended=(), thumb='curl'):
 
 
 class GestureTests(unittest.TestCase):
+    def setUp(self):
+        # 清掉自定义手势：本类测的是内置 8 种。自定义另有 CustomGestureTests。
+        load_custom_gestures(path='/nonexistent/gestures.json')
+        self.assertEqual(custom_gestures(), [], '内置测试前置：自定义手势必须为空')
     def test_fist(self):
         result = classify(hand(extended=(), thumb='curl'))
         self.assertTrue(result.certain, result.reason)
@@ -132,3 +137,72 @@ class GestureTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+
+
+class CustomGestureTests(unittest.TestCase):
+    """自定义手势（config/gestures.json）：优先于内置，内置兜底。"""
+
+    CONFIG = [
+        {"name": "thumbs_up", "label": "点赞",
+         "fingers": {"thumb": True, "index": False, "middle": False, "ring": False, "pinky": False},
+         "confidence": 0.82},
+        {"name": "point_up", "label": "指向",
+         "fingers": {"index": True, "middle": False, "ring": False, "pinky": False, "thumb": "any"},
+         "confidence": 0.80},
+    ]
+
+    def setUp(self):
+        import json, tempfile, os
+        fd, self.path = tempfile.mkstemp(suffix='.json')
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(self.CONFIG, handle, ensure_ascii=False)
+        load_custom_gestures(path=self.path)
+
+    def tearDown(self):
+        import os
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        load_custom_gestures(path='/nonexistent/gestures.json')
+
+    def test_custom_loaded(self):
+        self.assertEqual(len(custom_gestures()), 2)
+
+    def test_custom_thumbs_up_wins_over_builtin(self):
+        points = hand(extended=(), thumb='extend')
+        result = classify(points)
+        self.assertEqual(result.code, 'thumbs_up')
+        self.assertEqual(result.label, '点赞')
+        self.assertTrue(result.certain)
+
+    def test_custom_point_wins(self):
+        points = hand(extended=('index',), thumb='curl')
+        result = classify(points)
+        self.assertEqual(result.code, 'point_up')
+
+    def test_builtin_still_works_when_no_custom_match(self):
+        # 五指全开：自定义里没有对应项 -> 回落到内置 open
+        points = hand(extended=('index', 'middle', 'ring', 'pinky'), thumb='extend')
+        result = classify(points)
+        self.assertEqual(result.code, 'open')
+
+    def test_bad_config_does_not_crash(self):
+        import json, tempfile, os
+        fd, path = tempfile.mkstemp(suffix='.json')
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write('{ this is not json')
+        loaded, err = load_custom_gestures(path=path)
+        self.assertEqual(loaded, [])
+        self.assertIsNotNone(err)
+        # 配置坏了也得能正常识别内置手势
+        points = hand(extended=(), thumb='curl')
+        self.assertEqual(classify(points).code, 'fist')
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+if __name__ == '__main__':
+    unittest.main()
