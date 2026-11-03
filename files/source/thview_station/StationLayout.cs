@@ -165,7 +165,8 @@ public partial class StationForm : Form {
         // 收起/展开按钮在顶部状态行（BuildStatusRow 创建），这里只挂事件。
         recordToggle=DrawerTab("● 开始录制",112);recordToggle.Location=new Point(128,31);
         exportCsv.Click+=(s,e)=>ExportJointCsv();
-        toggleDrawer.Click+=(s,e)=>SetDrawerOpen(!drawerOpen);
+        // 注意：收起按钮的 Click 只在 BuildStatusRow 里绑一次。这里再绑一次的话，
+        // 一次点击会先收起、再被第二个 handler 展开 —— 表现就是"点收起没反应"。
         recordToggle.Click+=(s,e)=>ToggleRecording();
         head.Controls.Add(drawerView);
         head.Controls.Add(exportCsv);head.Controls.Add(recordToggle);
@@ -970,9 +971,12 @@ public partial class StationForm : Form {
         AddBodyModel("mp_full","MediaPipe 完整版 full（33 点，默认）",ModelFile("app/pose_landmarker_full.task"));
         AddBodyModel("mp_lite","MediaPipe 轻量版 lite（33 点，更快更抖）",ModelFile("app/pose_landmarker_lite.task"));
         AddBodyModel("yolo","YOLO26n-pose ONNX（COCO 17 点：无脚趾/脚跟、脸部只有鼻眼耳）",ModelFile("app/yolo26n-pose.onnx"));
-        AddBodyModel("cigpose","CIGPose 全身 133 点（最准，Apache-2.0，较慢）",
-            ModelFile("app/body-gpu-models/cigpose/cigpose-l_coco-wholebody_384x288.onnx")
-            &&ModelFile("app/body-gpu-models/cigpose/yolox_nano.onnx"));
+        AddBodyModel("cigpose","CIGPose 全身 133 点（最准，Apache-2.0，较慢）",
+
+            ModelFile("app/body-gpu-models/cigpose/cigpose-l_coco-wholebody_384x288.onnx")
+
+            &&ModelFile("app/body-gpu-models/cigpose/yolox_nano.onnx"));
+
         AddBodyModel("rtmw","RTMW 全身 133 点 ONNX（有脚跟/脚趾 + 面部 11 点，最全）",
             ModelFile("app/body-gpu-models/wholebody/model.onnx")&&ModelFile("app/body-gpu-models/person/model.onnx"));
         AddHandModel("rtmpose","RTMPose 手部 21 点 ONNX（推荐）",
@@ -1025,7 +1029,8 @@ public partial class StationForm : Form {
     }
     void UpdateModelHint(){
         string key=BodyModelKey();string text;
-        if(key=="cigpose")text="CIGPose：COCO-WholeBody 67.5 AP（当前公开最高），133 点含脚跟/脚趾/面部 11/双手 21。两段式（YOLOX 找人 + CIGPose 出点），比 RTMW 慢，显存/内存占用更大。";
+        if(key=="cigpose")text="CIGPose：COCO-WholeBody 67.5 AP（当前公开最高），133 点含脚跟/脚趾/面部 11/双手 21。两段式（YOLOX 找人 + CIGPose 出点），比 RTMW 慢，显存/内存占用更大。";
+
         else if(key=="rtmw")text="RTMW：红外面部点位实测最准（冻结帧 6/6 落在脸上）。本机 DirectML 实测 263 ms/帧 ≈ 3 次/秒，纯 CPU 约 0.85 s/帧；IR 画面仍按相机帧率刷新。";
         else if(key=="yolo")text="YOLO-pose：COCO 17 点，没有脚趾/脚跟，脸部只有鼻/双眼/双耳 5 个点——要脚部和完整面部请选 RTMW 全身 133 点（GPU 上也跑得动）。";
         else if(key=="mp_lite")text="MediaPipe lite：比 full 快，关节抖动更明显；红外上面部同样会偏。";

@@ -22,6 +22,19 @@ public partial class StationForm {
         Show();Application.DoEvents();PerformLayout();Application.DoEvents();
         var rows=new List<object>();
         rows.Add(SnapLayout("normal"));
+        // 收起右侧抽屉：用户报"点了收起没反应，左边没有全屏"。这里在窄窗口和常规窗口
+        // 各量一次，并截图，避免只靠肉眼判断。
+        Size=new Size(640,860);Application.DoEvents();PerformLayout();Application.DoEvents();
+        SetDrawerOpen(false);Application.DoEvents();
+        rows.Add(SnapLayout("narrow-collapsed"));
+        UiShot(directory,"probe_collapsed_narrow.png",this);
+        SetDrawerOpen(true);Application.DoEvents();
+        rows.Add(SnapLayout("narrow-open"));
+        SetDrawerOpen(false);Application.DoEvents();
+        Size=new Size(1280,820);for(int i=0;i<4;i++){Application.DoEvents();System.Threading.Thread.Sleep(30);}
+        rows.Add(SnapLayout("wide-collapsed"));
+        UiShot(directory,"probe_collapsed_wide.png",this);
+        SetDrawerOpen(true);Application.DoEvents();
         // 现场更常见的顺序：先手动把窗口拉大，再最大化/全屏。Region 之类的"裁切"
         // 状态最容易在这种连续变化里停在上一次的大小上。
         Size=new Size(1400,820);for(int i=0;i<5;i++){Application.DoEvents();System.Threading.Thread.Sleep(30);}
@@ -366,6 +379,15 @@ public partial class StationForm {
         SetDrawerOpen(true);Application.DoEvents();
         check("drawer_collapse_roundtrip",()=>collapsedOk&&!split.Panel2Collapsed&&drawer.Width>=340,
             "collapsed="+collapsedOk+" width="+drawer.Width);
+        // 真的点一下按钮：之前 Click 被绑了两次，一次点击=收起+展开，肉眼就是"没反应"。
+        SetDrawerOpen(true);Application.DoEvents();
+        toggleDrawer.PerformClick();Application.DoEvents();
+        bool clickCollapsed=split.Panel2Collapsed;
+        int viewportWhenCollapsed=viewport.Width;
+        toggleDrawer.PerformClick();Application.DoEvents();
+        bool clickReopened=!split.Panel2Collapsed;
+        check("drawer_toggle_click",()=>clickCollapsed&&clickReopened,
+            "collapsed="+clickCollapsed+" reopened="+clickReopened+" viewport="+viewportWhenCollapsed);
         SetDrawerOpen(savedDrawerState);
         // A 方案的状态胶囊与底部信息条：必须真的有内容，不能是四个空壳。
         RefreshStatusPills(true);
