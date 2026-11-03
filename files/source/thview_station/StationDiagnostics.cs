@@ -260,6 +260,26 @@ public partial class StationForm {
         }
         StationRenderer.ShowFacePoints=faceMode==2||(faceMode==1&&bodyIsRtmw);
         check("renderer_face_gate",()=>faceOnPixels>faceOffPixels,"face="+faceOnPixels+" body_only="+faceOffPixels);
+        // 面部独立模型（FaceLandmarker 478 点）：只有脸、没有人体时也要画出来，
+        // 这正是"选 YOLO 也有脸"的那条路。用一圈 478 个点验证渲染，不依赖相机。
+        var ring=new List<object>();
+        for(int i=0;i<478;i++){
+            double angle=i*Math.PI*2/478;
+            ring.Add(new object[]{0.5+0.18*Math.Cos(angle),0.45+0.22*Math.Sin(angle),0});
+        }
+        var faceOnly=new Dictionary<string,object>{
+            {"people",new object[0]},
+            {"faces",new object[]{new Dictionary<string,object>{{"person_id",1},{"points",ring}}}}};
+        int faceOnlyPixels=0,faceHiddenPixels=0;
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.ShowFacePoints=true;StationRenderer.Compose(frame,faceOnly,true);faceOnlyPixels=UiNonBlack(frame);
+        }
+        using(var frame=new Bitmap(640,480)){
+            StationRenderer.ShowFacePoints=false;StationRenderer.Compose(frame,faceOnly,true);faceHiddenPixels=UiNonBlack(frame);
+        }
+        StationRenderer.ShowFacePoints=faceMode==2||(faceMode==1&&bodyIsRtmw);
+        check("face_landmarks_drawn",()=>faceOnlyPixels>200&&faceHiddenPixels==0,
+            "on="+faceOnlyPixels+" off="+faceHiddenPixels);
         check("face_mode_range",()=>faceMode>=0&&faceMode<=2,"mode="+faceMode);
         var workingArea=Screen.FromControl(this).WorkingArea;
         check("window_fits_screen",()=>Right<=workingArea.Right+2&&Bottom<=workingArea.Bottom+2&&Width<=workingArea.Width,

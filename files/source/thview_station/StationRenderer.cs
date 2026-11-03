@@ -43,7 +43,10 @@ public static class StationRenderer {
         object handsValue;
         bool hasHands = keypoints.TryGetValue("hands21", out handsValue)
             && handsValue is System.Collections.IEnumerable && !(handsValue is string);
-        if (people.Count == 0 && !hasHands) return frame;
+        object facesValue;
+        bool hasFaces = ShowFacePoints && keypoints.TryGetValue("faces", out facesValue)
+            && facesValue is System.Collections.IEnumerable && !(facesValue is string);
+        if (people.Count == 0 && !hasHands && !hasFaces) return frame;
         using (var g = Graphics.FromImage(frame)) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = frame.Width, h = frame.Height;
@@ -128,6 +131,12 @@ public static class StationRenderer {
             }
         }
         DrawTopLevelHands(frame, keypoints, chinese);
+        // 面部是独立图层：DrawTopLevelHands 自己也开了 Graphics，这里单独开一次，
+        // 不依赖前面那个 using 作用域。
+        using (var faceGraphics = Graphics.FromImage(frame)) {
+            faceGraphics.SmoothingMode = SmoothingMode.AntiAlias;
+            DrawFaces(faceGraphics, keypoints, frame.Width, frame.Height);
+        }
         return frame;
     }
 
@@ -136,6 +145,62 @@ public static class StationRenderer {
         new[]{0,13,14,15,16}, new[]{0,17,18,19,20}
     };
 
+    // 面部：MediaPipe FaceLandmarker 给 478 个归一化点（和人体模型无关，YOLO 也有）。
+    // 478 个点全画在 640×480 上像撒芝麻，所以只画脸型轮廓 + 双眼 + 嘴 + 眉。
+    static readonly int[] FaceOval={10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,
+        152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109};
+    static readonly int[] FaceLeftEye={33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246};
+    static readonly int[] FaceRightEye={263,249,390,373,374,380,381,382,362,398,384,385,386,387,388,466};
+    static readonly int[] FaceLips={61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185};
+    static readonly int[] FaceLeftBrow={70,63,105,66,107};
+    static readonly int[] FaceRightBrow={300,293,334,296,336};
+    static void DrawFaces(Graphics g,Dictionary<string,object> keypoints,int w,int h){
+        object value;
+        if(keypoints==null)return;
+        if(!keypoints.TryGetValue("faces",out value)||!(value is System.Collections.IEnumerable)||value is string)return;
+        using(var oval=new Pen(Color.FromArgb(210,90,205,255),Math.Max(1.4f,w/420f)))
+        using(var eye=new Pen(Color.FromArgb(235,120,255,190),Math.Max(1.2f,w/480f)))
+        using(var lip=new Pen(Color.FromArgb(220,255,150,190),Math.Max(1.2f,w/480f)))
+        using(var brow=new Pen(Color.FromArgb(190,210,235,120),Math.Max(1.1f,w/520f))){
+            foreach(var item in (System.Collections.IEnumerable)value){
+                var face=item as Dictionary<string,object>;
+                if(face==null)continue;
+                object pointsValue;
+                if(!face.TryGetValue("points",out pointsValue))continue;
+                if(!(pointsValue is System.Collections.IEnumerable)||pointsValue is string)continue;
+                var pts=new List<PointF>();
+                foreach(var point in (System.Collections.IEnumerable)pointsValue){
+                    var numbers=point as System.Collections.IEnumerable;
+                    if(numbers==null||numbers is string){pts.Add(PointF.Empty);continue;}
+                    var values=new List<double>();
+                    foreach(var number in numbers){
+                        double parsed;
+                        if(double.TryParse(Convert.ToString(number,System.Globalization.CultureInfo.InvariantCulture),
+                            System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out parsed))
+                            values.Add(parsed);
+                    }
+                    pts.Add(values.Count>=2?new PointF((float)(values[0]*w),(float)(values[1]*h)):PointF.Empty);
+                }
+                // 少于 400 点的不是一张完整脸（可能是半张或旧格式），宁可不画。
+                if(pts.Count<400)continue;
+                DrawContour(g,oval,pts,FaceOval,true);
+                DrawContour(g,eye,pts,FaceLeftEye,true);
+                DrawContour(g,eye,pts,FaceRightEye,true);
+                DrawContour(g,lip,pts,FaceLips,true);
+                DrawContour(g,brow,pts,FaceLeftBrow,false);
+                DrawContour(g,brow,pts,FaceRightBrow,false);
+            }
+        }
+    }
+    static void DrawContour(Graphics g,Pen pen,List<PointF> pts,int[] indices,bool closed){
+        var path=new List<PointF>();
+        foreach(int index in indices){
+            if(index<0||index>=pts.Count)return;
+            path.Add(pts[index]);
+        }
+        if(path.Count<2)return;
+        if(closed)g.DrawPolygon(pen,path.ToArray());else g.DrawLines(pen,path.ToArray());
+    }
     static void DrawTopLevelHands(Bitmap frame, Dictionary<string, object> keypoints, bool chinese) {
         object value;
         if (!keypoints.TryGetValue("hands21", out value) || !(value is System.Collections.IEnumerable) || value is string) return;

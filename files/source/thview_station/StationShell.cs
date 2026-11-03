@@ -565,6 +565,21 @@ public partial class StationForm {
             string bodyKey=BodyModelKey();
             string handKey=HandModelKey();
             bool useGpu=execDevice.SelectedIndex==1;
+            if(useGpu&&!HasGpuProvider()){
+                // 说清楚再让用户决定，别静默跑 CPU —— 现场会以为在用显卡。
+                var answer=MessageBox.Show(
+                    "没有找到 GPU 运行库：gpu-deps\\onnxruntime\\capi 里缺少 DirectML.dll。\n\n"
+                    +"是：这次先用 CPU 启动\n否：取消启动，先装 GPU 运行库",
+                    "GPU 检查",MessageBoxButtons.YesNo,MessageBoxIcon.Warning);
+                if(answer!=DialogResult.Yes){
+                    UiLog("已取消启动：GPU 运行库缺失");
+                    state.Text="已取消启动：GPU 运行库缺失。";
+                    return;
+                }
+                useGpu=false;
+                execDevice.SelectedIndex=0;
+                UiLog("GPU 运行库缺失，本次改用 CPU 启动");
+            }
             string wantedBody,wantedHand;
             EffectiveModelKeys(useGpu,out wantedBody,out wantedHand);
             if(wantedBody!=bodyKey){
@@ -581,6 +596,9 @@ public partial class StationForm {
                        +" --pose-scale "+poseScale+" --hand-every "+handEvery+" --hand-hits 1 --hold-ms 300 --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
                        +(bodyKey.StartsWith("mp_")?" --no-fallback":"")+(fps.SelectedIndex==0?"":" --camera-fps "+fps.Text);
             args+=" --hand-backend "+(handKey=="mp_hands"?"mediapipe":"rtmpose");
+            // 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
+            // 选 YOLO 也有脸。默认每 2 帧跑一次，菜单里关掉就不跑，省 CPU。
+            if(faceMode>0)args+=" --faces --face-every 2";
             args+=BodyModelArgs(bodyKey);
             // A saved known-distance calibration switches the backend from raw
             // SDK units to metres; without it the ranges stay labelled as raw.
@@ -614,6 +632,27 @@ public partial class StationForm {
             state.Text="旧版后端启动中……\n相机取流后显示骨骼与手指。";
             Log("启动旧版后端："+python);
         }catch(Exception error){legacyProc=null;UiLog("本机识别失败："+error);Log(error.Message);MessageBox.Show(error.Message,"本机识别");}
+    }
+    // GPU 运行库预检：gpu-deps\onnxruntime\capi 里必须有 DirectML/CUDA 的 provider。
+    // 参考包里的 HasGpuProvider 只认 onnxruntime_providers_dml.dll，但 DirectML 版
+    // onnxruntime 是把 EP 编进 onnxruntime.dll 的（只多一个 DirectML.dll），按那个
+    // 写法会误判"没有 GPU"、直接劝人退回 CPU。这里三种文件认一个就行。
+    bool HasGpuProvider(){
+        try{
+            var folders=new List<string>();
+            folders.Add(Path.GetFullPath(Path.Combine(root,"..","gpu-deps")));
+            folders.Add(Path.GetFullPath(Path.Combine(root,"gpu-deps")));
+            string env=Environment.GetEnvironmentVariable("MS01_GPU_DEPS");
+            if(!string.IsNullOrEmpty(env))folders.Add(env);
+            foreach(var folder in folders){
+                string capi=Path.Combine(folder,"onnxruntime","capi");
+                if(!Directory.Exists(capi))continue;
+                if(File.Exists(Path.Combine(capi,"DirectML.dll"))
+                    ||File.Exists(Path.Combine(capi,"onnxruntime_providers_dml.dll"))
+                    ||File.Exists(Path.Combine(capi,"onnxruntime_providers_cuda.dll")))return true;
+            }
+        }catch(Exception){}
+        return false;
     }
     // GPU 模式下不许再用 MediaPipe 的模型：它们只有 CPU 实现，选了 GPU 也是白选。
     // 启动路径和自检都走这一处，别在两边各写一份判断。
@@ -1035,7 +1074,13 @@ public partial class StationForm {
         exec=exec.Replace("执行设备：","").Trim();
         if(exec.Length==0)exec="未定";
         if(exec.Length>13)exec=exec.Substring(0,13);
-        execBadge.Set("执行 "+exec,live?Theme.BadgeOk:Theme.BadgeIdle);
+        // 选了 GPU 却在跑 CPU（运行库缺失/初始化失败）：必须红着说，不能显示成正常。
+        bool wantGpu=execDevice!=null&&execDevice.SelectedIndex==1;
+        if(wantGpu&&exec.IndexOf("CPU",StringComparison.OrdinalIgnoreCase)>=0){
+            execBadge.Set("GPU 未生效",Color.FromArgb(176,58,46));
+        }else{
+            execBadge.Set("执行 "+exec,live?Theme.BadgeOk:Theme.BadgeIdle);
+        }
         // 距离与内参分开报：只标了距离就说"内参缺"，否则三维距离会被误读成已有。
         bool hasIntrinsics=false;
         try{hasIntrinsics=File.Exists(Path.Combine(root,"config","intrinsics.json"));}catch(Exception){}

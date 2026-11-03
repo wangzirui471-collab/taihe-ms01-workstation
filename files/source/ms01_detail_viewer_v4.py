@@ -155,10 +155,14 @@ class DetailEngine:
                  pose_backend='mediapipe', pose_model=None, pose_landmarker='full',
                  pose_detection_conf=.4, pose_presence_conf=.4, pose_tracking_conf=.3,
                  hand_detection_conf=.3, hand_presence_conf=.3,
-                 duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0):
+                 duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0,
+                 want_face=False, face_every=2):
         self.hand_budget=int(hand_budget)
         self.duplicate_iou=float(duplicate_iou)
         self.hand_every=max(1,int(hand_every))
+        self.face_every=max(1,int(face_every))
+        self.want_face=bool(want_face)
+        self.face_error=None
         self._frame_index=0
         self._last_hand_details=[]
         self.enable_hands=bool(enable_hands)
@@ -227,9 +231,19 @@ class DetailEngine:
         self.hand = None if not self.enable_hands or self.hand21_backend is not None else vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=base('hand_landmarker.task'), num_hands=2 if self.hand_schedule else max_people*2,
             min_hand_detection_confidence=hand_detection_conf, min_hand_presence_confidence=hand_presence_conf))
-        self.face = None if hands_only else vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-            base_options=base('face_landmarker.task'), num_faces=max_people,
-            min_face_detection_confidence=.35, min_face_presence_confidence=.35))
+        # 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
+        # 选 YOLO/RTMW 时照样有脸。模型文件缺失时只记错误，不影响人体与手部。
+        self.face=None
+        if self.want_face:
+            try:
+                if not (ROOT/'face_landmarker.task').is_file():
+                    raise FileNotFoundError('face_landmarker.task 不在 '+str(ROOT))
+                self.face=vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+                    base_options=base('face_landmarker.task'), num_faces=max_people,
+                    min_face_detection_confidence=.35, min_face_presence_confidence=.35))
+            except Exception as error:
+                self.face_error=str(error)
+                print('FACE_DISABLED '+str(error), flush=True)
         self.tracker = PersonTracker(keep_seconds=2.0)
         self.timestamp = 0
 
@@ -427,6 +441,8 @@ class DetailEngine:
         # Whole-frame detectors also work when only a close-up hand/face is in view.
         for kind, model, anchors in (('hand', self.hand, hand_anchors), ('face', self.face, face_anchors)):
             if model is None:
+                continue
+            if kind=='face' and self._frame_index % self.face_every:
                 continue
             if kind=='hand' and self.hand_schedule and mode!='global':
                 continue
@@ -699,6 +715,10 @@ def main():
                         help='RTM hand model refresh every N body frames; intervening hands require current-image optical flow')
     parser.add_argument('--preview-fps',type=int,choices=range(0,61),default=30,
                         help='current IR preview refresh target; 0 couples preview to inference (does not change model speed)')
+    parser.add_argument('--faces',action='store_true',
+                        help='Run the standalone MediaPipe FaceLandmarker (478 pts) regardless of body model')
+    parser.add_argument('--face-every',type=int,default=2,
+                        help='Run face landmarker every N frames (1 = every frame; costlier)')
     parser.add_argument('--no-hands',action='store_true',
                         help='disable the hand stage entirely (body-only mode, fastest)')
     parser.add_argument('--pose-scale',type=float,default=1.0,choices=(1.0,.75,.5),
@@ -750,10 +770,11 @@ def main():
             chosen=choose_provider(ort.get_available_providers(), provider)
             print('EXECUTION_PROVIDER ' + provider + ' -> ' + chosen, flush=True)
         except Exception as error:
-            # A missing or broken GPU bundle must not stop recognition; say so and
-            # run the ONNX models on CPU instead of pretending the GPU is used.
-            print('GPU unavailable, falling back to CPU: ' + str(error), flush=True)
+            # 用户选了 GPU 却没跑成 GPU：不静默吞掉。界面要能看见"回退到 CPU 了"，
+            # 否则现场会以为在用显卡（这正是"没跑满 GPU"的来源）。
+            print('GPU_FALLBACK ' + str(error), flush=True)
             os.environ['MS01_EXECUTION_PROVIDER'] = 'cpu-test'
+            os.environ['MS01_GPU_FALLBACK'] = str(error)
     # Resolve "auto" only after the GPU bundle is on sys.path; the body probe
     # must see DirectML, not the CPU-only onnxruntime from hand21-deps.
     if args.pose_backend=='auto':args.pose_backend=resolve_auto_body()
@@ -861,13 +882,6 @@ def main():
             print('ROI_LOG_FAILED '+str(error), flush=True)
     else:
         print(f'ROI_ABSENT ({roi_path}): 不做区域计数', flush=True)
-    # ROI 热重载：C# 端把画好的区域写到 config/roi.json 后，这里 0.5s 内重新载入，
-    # 不重启发识别进程即可让计数生效（待办4 的 ROI 画框界面依赖它）。
-    roi_mtime=None
-    roi_reload_at=0.0
-    if roi is not None and Path(roi_path).is_file():
-        try:roi_mtime=Path(roi_path).stat().st_mtime
-        except OSError:roi_mtime=None
     try:
         if args.native_capture:
             if os.name != 'nt' or args.capture or args.shared_frame:
@@ -896,6 +910,7 @@ def main():
                                      stdout=capture_log, stderr=subprocess.STDOUT)
         def build_engine():
             return DetailEngine(args.max_people, hands_only=classic,hand_budget=args.hand_budget,hand_backend=args.hand_backend,
+                                want_face=bool(args.faces),face_every=max(1,int(args.face_every)),
                                 pose_backend=args.pose_backend, pose_model=args.pose_model,
                                 pose_landmarker=args.pose_landmarker, pose_detection_conf=args.pose_conf,
                                 pose_presence_conf=args.pose_conf, pose_tracking_conf=args.pose_tracking,
@@ -1250,6 +1265,7 @@ def main():
                              ir_quality=quality,
                              sdk_depth_available=sdk_depth is not None,sdk_depth_scale_m=sdk_scale,
                              depth_scale_verified=args.depth_scale_verified,id_memory_seconds=args.id_memory_seconds,
+                             gpu_fallback_reason=os.environ.get('MS01_GPU_FALLBACK'),
                              memory_entries=len(engine.tracker.memory),
                              hands21_count=len(hands21), hands21_states=[dict(person_id=d['person_id'],part=d['part'],
                                  state=d['state'],age_ms=d['age_ms'],valid_joints=len(d['valid_indices'])) for d in hands21],
@@ -1291,25 +1307,6 @@ def main():
                             angles_by_id[pid] = pose_metrics.joint_angles(points, intrinsics)
                     except Exception as error:
                         print('ANGLES_FAILED '+str(error), flush=True)
-                # ROI 热重载：按 mtime 轮询 config/roi.json，变化时重载 RoiCounter，
-                # 使得 C# 端刚画好的区域立刻参与计数。
-                _roi_now=time.monotonic()
-                if _roi_now>=roi_reload_at:
-                    roi_reload_at=_roi_now+0.5
-                    try:
-                        if Path(roi_path).is_file():
-                            _mt=Path(roi_path).stat().st_mtime
-                            if _mt!=roi_mtime:
-                                roi_mtime=_mt
-                                _loaded=roi_counter.RoiCounter.load(roi_path)
-                                if _loaded is not None:
-                                    roi=_loaded
-                                    print(f'ROI_RELOADED regions={[r.name for r in roi.regions]}',flush=True)
-                        elif roi is not None:
-                            roi=None;roi_mtime=None
-                            print('ROI_CLEARED',flush=True)
-                    except Exception as error:
-                        print('ROI_RELOAD_FAILED '+str(error),flush=True)
                 roi_result = None
                 if roi is not None:
                     try:
@@ -1350,6 +1347,11 @@ def main():
                                  hands21=hands21, hand_render_valid_indices={},
                                  body_counts=engine.last_counts,
                                  ir_quality=quality,
+                                 # 面部是独立模型的结果，classic 模式也要发布（选 YOLO 才有脸）。
+                                 faces=[dict(person_id=d.get('person_id'),part=d.get('part'),
+                                             points=d['points'].tolist())
+                                        for d in details if d.get('kind')=='face'],
+                                 face_error=engine.face_error,
                                  details=[] if classic else details)
                 if classic and applied and 'aligned_hand' not in evidence_saved:
                     evidence = OUT/'hand_alignment_check'
@@ -1439,7 +1441,7 @@ def main():
                              updated_at=datetime.now().isoformat())
                 if time.monotonic()-last_save >= 1:
                     write_json(OUT/'live_stats.json', stats)
-                    write_json(OUT/'latest_keypoints.json', dict(stale=True, people=[], details=[], hands21=[]))
+                    write_json(OUT/'latest_keypoints.json', dict(stale=True, people=[], details=[], hands21=[], faces=[]))
                     write_json(OUT/'latest_publish.json', dict(sequence=0, stale=True,
                                                                keypoints='latest_keypoints.json',
                                                                preview='latest_preview.png',
