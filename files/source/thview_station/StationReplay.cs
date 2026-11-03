@@ -14,6 +14,7 @@
 // 半帧数据当作完整一帧。
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -370,6 +371,38 @@ public partial class StationForm {
         return button;
     }
 
+
+    // 把选中的会话导出成动捕数据（npy/csv/meta）。只写数据文件，不引入 FreeMoCap 代码：
+    // 它是 AGPL-3.0，打包进来会传染，而且需要多相机与非实时处理。
+    void ExportMocapForSelected(){
+        try{
+            if(sessionList.SelectedItems.Count==0){UiLog("先在列表里选一个会话，再导出动捕数据");return;}
+            string path=Convert.ToString(sessionList.SelectedItems[0].Tag);
+            if(string.IsNullOrEmpty(path)||!Directory.Exists(path)){UiLog("会话目录不存在："+path);return;}
+            string python=Path.Combine(root,"runtime","python.exe");
+            string script=Path.Combine(root,"app","export_mocap.py");
+            if(!File.Exists(python)||!File.Exists(script)){UiLog("缺少导出脚本或 python");return;}
+            var start=new ProcessStartInfo(python,"\""+script+"\" \""+path+"\""){WorkingDirectory=Path.Combine(root,"app"),UseShellExecute=false,CreateNoWindow=true,
+                RedirectStandardOutput=true,RedirectStandardError=true};
+            SetStartEnv(start,"PYTHONPATH",String.Join(";",new string[]{".",Path.Combine(root,"app","pose-win-deps"),
+                Path.Combine(root,"app","hand21-deps"),Path.Combine(root,"app","thview_station")}));
+            SetStartEnv(start,"PYTHONIOENCODING","utf-8");
+            using(var process=Process.Start(start)){
+                string output=process.StandardOutput.ReadToEnd();
+                string error=process.StandardError.ReadToEnd();
+                process.WaitForExit(120000);
+                if(process.ExitCode!=0){
+                    UiLog("动捕导出失败："+(error.Length>0?error:output));
+                    MessageBox.Show("导出失败：\n"+(error.Length>0?error:output),"导出动捕数据");
+                    return;
+                }
+                string folder=Path.Combine(path,"mocap_export");
+                UiLog("动捕数据已导出："+folder);
+                MessageBox.Show("已导出到：\n"+folder+"\n\n含 mocap_pose33.npy / .csv / meta 与导入说明。","导出动捕数据");
+            }
+        }catch(Exception error){UiLog("动捕导出异常："+error.Message);}
+    }
+
     void BuildReplayPage(TabPage page){
         page.BackColor=Color.FromArgb(10,16,24);
         var left=new Panel{Dock=DockStyle.Left,Width=306,BackColor=Color.FromArgb(13,21,31),Padding=new Padding(10,10,10,8)};
@@ -384,7 +417,9 @@ public partial class StationForm {
         replayRefresh.Click+=(s,e)=>RefreshReplaySessions(true);
         var openFolder=ReplayButton("打开目录",84);
         openFolder.Click+=(s,e)=>OpenFolder(ReplayRoot());
-        buttons.Controls.Add(replayRefresh);buttons.Controls.Add(openFolder);
+        var exportMocap=ReplayButton("导出动捕数据",104);
+        exportMocap.Click+=(s,e)=>ExportMocapForSelected();
+        buttons.Controls.Add(replayRefresh);buttons.Controls.Add(openFolder);buttons.Controls.Add(exportMocap);
         sessionList.Dock=DockStyle.Fill;sessionList.View=View.Details;sessionList.FullRowSelect=true;
         sessionList.MultiSelect=false;sessionList.HideSelection=false;sessionList.GridLines=false;
         sessionList.BorderStyle=BorderStyle.None;sessionList.Font=new Font("Microsoft YaHei UI",8.5f);
