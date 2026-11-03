@@ -403,12 +403,21 @@ public partial class StationForm {
             default:poseScale="0.75";handEvery="2";return "均衡";
         }
     }
+    // CIGPose 两段式：姿态模型 + YOLOX 检测器。路径固定，缺任一个就不让选（避免启动才报错）。
+    string CigPoseModelPath(){return Path.Combine(root,"app","body-gpu-models","cigpose","cigpose-l_coco-wholebody_384x288.onnx");}
+    string CigPoseDetectorPath(){return Path.Combine(root,"app","body-gpu-models","cigpose","yolox_nano.onnx");}
     string BodyModelArgs(string key){
         switch(key){
             case "mp_lite":return " --pose-backend mediapipe --pose-landmarker lite";
             case "mp_heavy":return " --pose-backend mediapipe --pose-landmarker heavy";
             case "yolo":return " --pose-backend yolo --pose-model "+Q(Path.Combine(root,"app","yolo26n-pose.onnx"));
             case "rtmw":return " --pose-backend rtmw";
+
+            case "cigpose":return " --pose-backend cigpose"
+
+                +" --pose-model "+Q(CigPoseModelPath())
+
+                +" --pose-detector "+Q(CigPoseDetectorPath());
             default:return " --pose-backend mediapipe --pose-landmarker full";
         }
     }

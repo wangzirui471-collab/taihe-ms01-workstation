@@ -179,9 +179,10 @@ public partial class StationForm {
         check("connect_idle",()=>connect.Enabled&&!disconnect.Enabled,"");
         check("execution_options",()=>execDevice.Items.Count==2,"");
         check("perf_modes",()=>perfMode.Items.Count==3,"count="+perfMode.Items.Count);
-        // heavy 已下线（模型文件不随包，永远显示"缺模型文件"）：现在 4 项。
-        check("body_model_options",()=>bodyModel.Items.Count==4&&bodyKeys.Count==4
-            &&bodyKeys.Contains("yolo")&&bodyKeys.Contains("rtmw")&&!bodyKeys.Contains("mp_heavy"),
+        // heavy 已下线；现在 5 项：mp_full / mp_lite / yolo / cigpose / rtmw。
+        check("body_model_options",()=>bodyModel.Items.Count==5&&bodyKeys.Count==5
+            &&bodyKeys.Contains("yolo")&&bodyKeys.Contains("rtmw")&&bodyKeys.Contains("cigpose")
+            &&!bodyKeys.Contains("mp_heavy"),
             "items="+bodyModel.Items.Count);
         check("hand_model_options",()=>handModel.Items.Count==2&&handKeys.Count==2,"items="+handModel.Items.Count);
         int fullIndex=bodyKeys.IndexOf("mp_full");

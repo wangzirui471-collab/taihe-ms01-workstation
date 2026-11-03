@@ -152,7 +152,7 @@ def bounding_box(points, w, h):
 
 class DetailEngine:
     def __init__(self, max_people=4, hands_only=False, hand_budget=1, hand_backend='mediapipe',
-                 pose_backend='mediapipe', pose_model=None, pose_landmarker='full',
+                 pose_backend='mediapipe', pose_model=None, pose_detector=None, pose_landmarker='full',
                  pose_detection_conf=.4, pose_presence_conf=.4, pose_tracking_conf=.3,
                  hand_detection_conf=.3, hand_presence_conf=.3,
                  duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0,
@@ -182,10 +182,19 @@ class DetailEngine:
         def base(name):
             return python.BaseOptions(model_asset_buffer=(ROOT/name).read_bytes(),
                                       delegate=python.BaseOptions.Delegate.CPU)
-        if pose_backend in ('yolo','rtmw'):
+        if pose_backend in ('yolo','rtmw','cigpose'):
             # Body points come from an exported ONNX model; MediaPipe pose is not
             # loaded at all, so a missing/failed model cannot silently fall back.
-            if pose_backend=='rtmw':
+            if pose_backend=='cigpose':
+                from cigpose_body import CigPoseBody
+                if pose_model is None or not Path(pose_model).is_file():
+                    raise FileNotFoundError('CIGPose 需要 --pose-model 指向 .onnx')
+                if pose_detector is None or not Path(pose_detector).is_file():
+                    raise FileNotFoundError('CIGPose 需要 --pose-detector 指向 YOLOX .onnx')
+                self.yolo_body=CigPoseBody(pose_model,pose_detector,max_people=max_people,
+                                           threshold=pose_detection_conf)
+                self.body_ir_tone=True
+            elif pose_backend=='rtmw':
                 from gpu_body import RtmwBody
                 self.yolo_body=RtmwBody(max_people=max_people,required_hits=1,threshold=pose_detection_conf)
                 self.body_ir_tone=True
@@ -700,8 +709,10 @@ def main():
     parser.add_argument('--keep-seconds',type=float,default=2.0,help='Tracker keeps an ID this long across dropouts')
     parser.add_argument('--hold-ms',type=int,default=800,help='Keep a just-lost body visible this long (0 disables); drawn as HOLD, never exported')
     parser.add_argument('--hand-hits',type=int,choices=(1,2,3),default=2,help='Consecutive hand detections before a hand is reported (IR hands flicker; 1 shows them immediately)')
-    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw'),default='auto',
+    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw','cigpose'),default='auto',
                         help='Body keypoint backend. mediapipe = current pipeline; yolo = exported ONNX pose model')
+    parser.add_argument('--pose-detector',type=Path,
+                        help='Person detector ONNX for --pose-backend cigpose (YOLOX-Nano 416x416)')
     parser.add_argument('--pose-model',type=Path,
                         help='ONNX pose model for --pose-backend yolo (17-point COCO baseline or 33-point project model)')
     parser.add_argument('--pose-landmarker',choices=('lite','full','heavy'),default='full',
@@ -912,6 +923,7 @@ def main():
             return DetailEngine(args.max_people, hands_only=classic,hand_budget=args.hand_budget,hand_backend=args.hand_backend,
                                 want_face=bool(args.faces),face_every=max(1,int(args.face_every)),
                                 pose_backend=args.pose_backend, pose_model=args.pose_model,
+                                pose_detector=args.pose_detector,
                                 pose_landmarker=args.pose_landmarker, pose_detection_conf=args.pose_conf,
                                 pose_presence_conf=args.pose_conf, pose_tracking_conf=args.pose_tracking,
                                 hand_detection_conf=args.hand_conf, hand_presence_conf=args.hand_conf,
