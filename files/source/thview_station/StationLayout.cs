@@ -673,7 +673,8 @@ public partial class StationForm : Form {
 
         Controls.Add(mainArea);Controls.Add(bottom);Controls.Add(top);
         StyleTabs();
-        connect.Click+=(s,e)=>{bool server=role.SelectedIndex==1;if(server||remote.Text.Trim().Length>0)StartWorker();else StartLegacy();};
+        // 远程 GPU 服务（局域网地址 + 配对码）已下线：只保留本机识别这条路。
+        connect.Click+=(s,e)=>StartLegacy();
         disconnect.Click+=(s,e)=>{if(legacyProc!=null)StopLegacy();else if(worker!=null)StopWorker();};
         role.SelectedIndexChanged+=(s,e)=>{bool server=role.SelectedIndex==1;remote.Enabled=!server;cameraIp.Enabled=!server;fps.Enabled=!server;if(server&&token.Text.Length<24)token.Text=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");UpdateConnectLabel();};
         remote.TextChanged+=(s,e)=>UpdateConnectLabel();
@@ -888,16 +889,12 @@ public partial class StationForm : Form {
     void SaveLanguage(){try{File.WriteAllText(Path.Combine(root,"config","lang.txt"),useChinese?"zh":"en");}catch(Exception){}}
     void LoadLanguage(){try{string path=Path.Combine(root,"config","lang.txt");if(File.Exists(path))useChinese=File.ReadAllText(path).Trim()!="en";}catch(Exception){}}
     void UpdateConnectLabel(){
-        bool server=role.SelectedIndex==1;
-        bool local=remote.Text.Trim().Length==0;
-        if(useChinese)connect.Text=server?"启动 GPU 服务":(local?"本机识别":"连接 GPU 服务");
-        else connect.Text=server?"Start GPU service":(local?"Local recognition":"Connect GPU service");
+        connect.Text=useChinese?"本机识别":"Local recognition";
     }
     void BuildDevicePanel(){
         devicePanel.BackColor=Color.FromArgb(14,22,31);devicePanel.BorderStyle=BorderStyle.None;
         var body=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new Padding(14,10,14,10),BackColor=Color.FromArgb(14,22,31)};
         body.Controls.Add(new Label{Text="TH-MS01 USB Camera",Width=350,Height=26,Font=new Font(Font.FontFamily,9.5f,FontStyle.Bold),TextAlign=ContentAlignment.MiddleCenter,BackColor=Color.FromArgb(20,32,44),ForeColor=Color.White,BorderStyle=BorderStyle.FixedSingle});
-        body.Controls.Add(new Label{Text="GPU 地址留空 = 本机识别；填写地址 = 双机 GPU 服务",Width=350,Height=26,ForeColor=Color.FromArgb(130,160,180),Font=new Font(Font.FontFamily,8f)});
         // A demo laptop can carry a built-in camera plus several MS01 units. The
         // vendor SDK opens whichever it finds, so the list plus a hard stop is
         // the only honest way to keep "which camera" from being luck.
@@ -933,9 +930,6 @@ public partial class StationForm : Form {
         poseConf.Minimum=.20m;poseConf.Maximum=.80m;poseConf.Increment=.05m;poseConf.DecimalPlaces=2;poseConf.Value=.40m;poseConf.Width=90;
         body.Controls.Add(new Label{Text="检测置信度（人体）",Width=350,Height=20,ForeColor=Color.FromArgb(130,160,180)});
         body.Controls.Add(poseConf);
-        body.Controls.Add(new Label{Text="局域网 GPU（可选，留空即本机识别）",Width=350,Height=22,ForeColor=Color.FromArgb(120,150,170),Font=new Font(Font.FontFamily,8f),Margin=new Padding(0,6,0,0)});
-        remote.Text="";Field(body,"GPU 地址 http://局域网IP:8890",remote);
-        token.UseSystemPasswordChar=true;Field(body,"GPU 配对码",token);
         var row=new FlowLayoutPanel{Width=350,Height=42};
         connect.Text="本机识别";connect.Width=158;connect.Height=32;connect.BackColor=Theme.Accent;connect.ForeColor=Color.FromArgb(6,12,18);connect.FlatStyle=FlatStyle.Flat;
         connect.FlatAppearance.BorderSize=0;
@@ -967,8 +961,8 @@ public partial class StationForm : Form {
         AddBodyModel("mp_full","MediaPipe 完整版 full（33 点，默认）",ModelFile("app/pose_landmarker_full.task"));
         AddBodyModel("mp_lite","MediaPipe 轻量版 lite（33 点，更快更抖）",ModelFile("app/pose_landmarker_lite.task"));
         AddBodyModel("mp_heavy","MediaPipe 重量版 heavy（33 点，最慢）",ModelFile("app/pose_landmarker_heavy.task"));
-        AddBodyModel("yolo","YOLO26n-pose ONNX（COCO 17 点，面部与手指留空）",ModelFile("app/yolo26n-pose.onnx"));
-        AddBodyModel("rtmw","RTMW 全身 133 点 ONNX（面部最准，约 3 次/秒）",
+        AddBodyModel("yolo","YOLO26n-pose ONNX（COCO 17 点：无脚趾/脚跟、脸部只有鼻眼耳）",ModelFile("app/yolo26n-pose.onnx"));
+        AddBodyModel("rtmw","RTMW 全身 133 点 ONNX（有脚跟/脚趾 + 面部 11 点，最全）",
             ModelFile("app/body-gpu-models/wholebody/model.onnx")&&ModelFile("app/body-gpu-models/person/model.onnx"));
         AddHandModel("rtmpose","RTMPose 手部 21 点 ONNX（推荐）",
             ModelFile("app/hand21-models/det/model.onnx")&&ModelFile("app/hand21-models/pose/model.onnx"));
@@ -1021,10 +1015,10 @@ public partial class StationForm : Form {
     void UpdateModelHint(){
         string key=BodyModelKey();string text;
         if(key=="rtmw")text="RTMW：红外面部点位实测最准（冻结帧 6/6 落在脸上）。本机 DirectML 实测 263 ms/帧 ≈ 3 次/秒，纯 CPU 约 0.85 s/帧；IR 画面仍按相机帧率刷新。";
-        else if(key=="yolo")text="YOLO-pose：只输出 COCO 17 点，面部 11 点与手指没有值（表里显示为不可用），适合只要躯干四肢的场合。";
+        else if(key=="yolo")text="YOLO-pose：COCO 17 点，没有脚趾/脚跟，脸部只有鼻/双眼/双耳 5 个点——要脚部和完整面部请选 RTMW 全身 133 点（GPU 上也跑得动）。";
         else if(key=="mp_lite")text="MediaPipe lite：比 full 快，关节抖动更明显；红外上面部同样会偏。";
         else if(key=="mp_heavy")text="MediaPipe heavy：精度介于 full 与 RTMW 之间，模型文件默认不随包。";
-        else text="MediaPipe full：默认档，本机实测约 8 fps；红外面部点位不稳，界面默认不画面部（显示菜单可改）。";
+        else text="MediaPipe full：默认档，本机实测约 8 fps；33 点里含脚跟/脚趾与面部 11 点。红外面部点位不稳，可用显示菜单关掉。";
         if(HandModelKey()=="mp_hands")text+="\n手部用 MediaPipe（RTMPose 缺席时的后备）。";
         modelHint.Text=text;
     }
