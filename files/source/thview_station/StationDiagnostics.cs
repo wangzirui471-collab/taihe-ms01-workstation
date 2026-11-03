@@ -501,6 +501,14 @@ public partial class StationForm {
             }
         }catch(Exception error){Log("清扫自检失败："+error.Message);}
         check("leftover_sweep",()=>sweepKilled,"pid="+sleeperPid);
+        // 路径判定回归：采集程序在 app\windows_capture\ 下，不在 app\ 根上。
+        // 之前按精确路径匹配，采集进程永远扫不到 —— 关窗后它活着，相机被占住。
+        string captureExe=Path.Combine(root,"app","windows_capture","ms01_capture_win.exe");
+        bool ownerRule=IsOwnedPath(captureExe)
+            &&IsOwnedPath(Path.Combine(root,"runtime","python.exe"))
+            &&!IsOwnedPath(@"C:\Windows\System32\notepad.exe");
+        check("owner_path_rule",()=>ownerRule,"capture="+IsOwnedPath(captureExe)
+            +" python="+IsOwnedPath(Path.Combine(root,"runtime","python.exe")));
         // GPU 模式下 MediaPipe（CPU 专用实现）必须被换掉，否则"选了 GPU 还在跑 CPU"。
         int savedBodyIndex=bodyModel.SelectedIndex,savedHandIndex=handModel.SelectedIndex,savedExecIndex=execDevice.SelectedIndex;
         string gpuBody="",gpuHand="";

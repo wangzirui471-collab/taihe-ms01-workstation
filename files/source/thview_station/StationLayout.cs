@@ -694,7 +694,17 @@ public partial class StationForm : Form {
         tick.Start();
         Application.ApplicationExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{KillLeftovers();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
         AppDomain.CurrentDomain.ProcessExit+=(s,e)=>{try{StopLegacy();}catch(Exception){}try{KillLeftovers();}catch(Exception){}try{StopBlocking();}catch(Exception){}};
-        FormClosing+=(s,e)=>{closing=true;tick.Stop();StopLegacy();KillLeftovers();StopBlocking();ReleaseSession();ReleaseImage();};
+        // 每一步单独 try：StopLegacy 万一抛异常，不能把后面的兜底清扫一起带走
+        // （"叉掉窗口杀不死进程"就是这么来的）。
+        FormClosing+=(s,e)=>{
+            closing=true;
+            try{tick.Stop();}catch(Exception){}
+            try{StopLegacy();}catch(Exception error){try{Log("StopLegacy: "+error.Message);}catch(Exception){}}
+            try{KillLeftovers();}catch(Exception error){try{Log("KillLeftovers: "+error.Message);}catch(Exception){}}
+            try{StopBlocking();}catch(Exception){}
+            try{ReleaseSession();}catch(Exception){}
+            try{ReleaseImage();}catch(Exception){}
+        };
         LoadDualPane();
         BuildRoiEditor();
         LoadLanguage();

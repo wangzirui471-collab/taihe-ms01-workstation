@@ -665,19 +665,28 @@ public partial class StationForm {
     // 兜底清扫：关窗时 python / 采集子进程偶尔杀不干净（taskkill 超时、进程正好在
     // 重启采集），界面关了它还在跑，文件也被占着。这里按"可执行文件路径"再扫一遍，
     // 只认本项目 runtime\python.exe 与 app\ms01_capture_win.exe，不碰别人家的 python。
+    // 关窗兜底清扫：把"本项目目录下"的 python.exe 与 ms01*.exe 全找出来。
+    // 上一版按两个精确路径匹配（app\ms01_capture_win.exe），可采集程序其实在
+    // app\windows_capture\ms01_capture_win.exe —— 永远匹配不到，所以关窗后
+    // 采集进程一直活着。现在改成"名字匹配 + 路径必须落在 root 之下"。
+    // 判定"这个可执行文件是不是本项目的"：只认路径落在 root 之下。
+    // 单独抽出来是为了能被自检直接断言（之前就是靠这条例，采集程序在
+    // app\windows_capture\ 下，按 app\ms01_capture_win.exe 精确匹配永远不中）。
+    bool IsOwnedPath(string exe){
+        if(string.IsNullOrEmpty(exe))return false;
+        try{
+            string rootFull=Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
+            return Path.GetFullPath(exe).StartsWith(rootFull,StringComparison.OrdinalIgnoreCase);
+        }catch(Exception){return false;}
+    }
     List<int> FindOwnedProcesses(){
         var found=new List<int>();
         try{
-            string pythonPath=Path.GetFullPath(Path.Combine(root,"runtime","python.exe"));
-            string capturePath=Path.GetFullPath(Path.Combine(root,"app","ms01_capture_win.exe"));
             using(var searcher=new System.Management.ManagementObjectSearcher(
-                "SELECT ProcessId,ExecutablePath FROM Win32_Process WHERE Name='python.exe' OR Name='ms01_capture_win.exe'"))
+                "SELECT ProcessId,ExecutablePath,CommandLine FROM Win32_Process WHERE Name='python.exe' OR Name LIKE 'ms01%'"))
             foreach(System.Management.ManagementBaseObject item in searcher.Get()){
                 string exe=Convert.ToString(item["ExecutablePath"]);
-                if(exe==null||exe.Length==0)continue;
-                bool mine=string.Equals(exe,pythonPath,StringComparison.OrdinalIgnoreCase)
-                    ||string.Equals(exe,capturePath,StringComparison.OrdinalIgnoreCase);
-                if(!mine)continue;
+                if(!IsOwnedPath(exe))continue;
                 int pid;
                 if(int.TryParse(Convert.ToString(item["ProcessId"]),out pid)&&pid!=Process.GetCurrentProcess().Id)found.Add(pid);
             }
@@ -686,15 +695,22 @@ public partial class StationForm {
     }
     int KillLeftovers(){
         int killed=0;
-        foreach(int pid in FindOwnedProcesses()){
-            try{
-                using(var process=Process.GetProcessById(pid)){
-                    process.Kill();
-                    process.WaitForExit(3000);
-                    killed++;
-                    Log("兜底清扫：已结束残留进程 pid="+pid+" "+process.ProcessName);
-                }
-            }catch(Exception){}
+        // 扫两遍：第一遍杀 python 时，它可能在退出前又拉起采集子进程，
+        // 隔 250 ms 再扫一次才收得干净。
+        for(int pass=0;pass<2;pass++){
+            var pids=FindOwnedProcesses();
+            if(pids.Count==0)break;
+            foreach(int pid in pids){
+                try{
+                    using(var process=Process.GetProcessById(pid)){
+                        process.Kill();
+                        process.WaitForExit(3000);
+                        killed++;
+                        Log("兜底清扫：已结束残留进程 pid="+pid+" "+process.ProcessName);
+                    }
+                }catch(Exception){}
+            }
+            if(pass==0)System.Threading.Thread.Sleep(250);
         }
         if(killed>0)UiLog("关闭时清理残留子进程 "+killed+" 个");
         return killed;
