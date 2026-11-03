@@ -273,6 +273,8 @@ public partial class StationForm {
         int faceOnlyPixels=0,faceHiddenPixels=0;
         using(var frame=new Bitmap(640,480)){
             StationRenderer.ShowFacePoints=true;StationRenderer.Compose(frame,faceOnly,true);faceOnlyPixels=UiNonBlack(frame);
+            // 留一张图，方便肉眼确认"面部到底画成什么样"（合成点，不是真人）。
+            try{frame.Save(Path.Combine(directory,"face_render.png"),System.Drawing.Imaging.ImageFormat.Png);}catch(Exception){}
         }
         using(var frame=new Bitmap(640,480)){
             StationRenderer.ShowFacePoints=false;StationRenderer.Compose(frame,faceOnly,true);faceHiddenPixels=UiNonBlack(frame);

@@ -154,6 +154,16 @@ public static class StationRenderer {
     static readonly int[] FaceLips={61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185};
     static readonly int[] FaceLeftBrow={70,63,105,66,107};
     static readonly int[] FaceRightBrow={300,293,334,296,336};
+    // 轮廓上要打点的下标（去重后），只算一次，别每帧拼集合。
+    static readonly int[] FaceDots=BuildFaceDots();
+    static int[] BuildFaceDots(){
+        var seen=new HashSet<int>();
+        foreach(int[] chain in new int[][]{FaceOval,FaceLeftEye,FaceRightEye,FaceLips,FaceLeftBrow,FaceRightBrow})
+            foreach(int index in chain)seen.Add(index);
+        var list=new List<int>(seen);
+        list.Sort();
+        return list.ToArray();
+    }
     static void DrawFaces(Graphics g,Dictionary<string,object> keypoints,int w,int h){
         object value;
         if(keypoints==null)return;
@@ -189,6 +199,20 @@ public static class StationRenderer {
                 DrawContour(g,lip,pts,FaceLips,true);
                 DrawContour(g,brow,pts,FaceLeftBrow,false);
                 DrawContour(g,brow,pts,FaceRightBrow,false);
+                // 和参考包一样的观感：轮廓上每个点再打一个小点，眼珠单独点亮。
+                float dot=Math.Max(1f,w/640f);
+                using(var brush=new SolidBrush(Color.FromArgb(220,150,225,255)))
+                foreach(int index in FaceDots){
+                    if(index>=pts.Count)continue;
+                    var p=pts[index];
+                    g.FillEllipse(brush,p.X-dot,p.Y-dot,dot*2,dot*2);
+                }
+                using(var iris=new SolidBrush(Color.FromArgb(240,255,235,120))){
+                    for(int index=468;index<478&&index<pts.Count;index++){
+                        var p=pts[index];
+                        g.FillEllipse(iris,p.X-dot*1.6f,p.Y-dot*1.6f,dot*3.2f,dot*3.2f);
+                    }
+                }
             }
         }
     }
