@@ -156,12 +156,13 @@ class DetailEngine:
                  pose_detection_conf=.4, pose_presence_conf=.4, pose_tracking_conf=.3,
                  hand_detection_conf=.3, hand_presence_conf=.3,
                  duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0,
-                 want_face=False, face_every=2):
+                 want_face=False, face_every=2, privacy='full'):
         self.hand_budget=int(hand_budget)
         self.duplicate_iou=float(duplicate_iou)
         self.hand_every=max(1,int(hand_every))
         self.face_every=max(1,int(face_every))
         self.want_face=bool(want_face)
+        self.privacy=privacy if privacy in ('full','body','hands','skeleton') else 'full'
         self.face_error=None
         self._frame_index=0
         self._last_hand_details=[]
@@ -243,7 +244,7 @@ class DetailEngine:
         # 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
         # 选 YOLO/RTMW 时照样有脸。模型文件缺失时只记错误，不影响人体与手部。
         self.face=None
-        if self.want_face:
+        if self.want_face and self.privacy in ('full','skeleton'):
             try:
                 if not (ROOT/'face_landmarker.task').is_file():
                     raise FileNotFoundError('face_landmarker.task 不在 '+str(ROOT))
@@ -730,6 +731,9 @@ def main():
                         help='Run the standalone MediaPipe FaceLandmarker (478 pts) regardless of body model')
     parser.add_argument('--face-every',type=int,default=2,
                         help='Run face landmarker every N frames (1 = every frame; costlier)')
+    parser.add_argument('--privacy',choices=('full','body','hands','skeleton'),default='full',
+                        help='privacy preset: full=all; body=body only (no face/hands published, '
+                             'no IR/depth stored); hands=hands only; skeleton=all points but no images stored')
     parser.add_argument('--no-hands',action='store_true',
                         help='disable the hand stage entirely (body-only mode, fastest)')
     parser.add_argument('--pose-scale',type=float,default=1.0,choices=(1.0,.75,.5),
@@ -838,7 +842,9 @@ def main():
                       hand_backend=args.hand_backend, pose_model=(args.pose_model.name if args.pose_model else None),
                       depth_scale_m=args.depth_scale_m,
                       depth_scale_verified=bool(args.depth_scale_verified),
-                      rotation=rotation, execution_provider=os.environ.get('MS01_EXECUTION_PROVIDER')))
+                      rotation=rotation, execution_provider=os.environ.get('MS01_EXECUTION_PROVIDER'),
+                      privacy=args.privacy),
+            privacy=args.privacy)
     record_polled = 0.
     record_written = None
     def desired_recording():
@@ -922,6 +928,7 @@ def main():
         def build_engine():
             return DetailEngine(args.max_people, hands_only=classic,hand_budget=args.hand_budget,hand_backend=args.hand_backend,
                                 want_face=bool(args.faces),face_every=max(1,int(args.face_every)),
+                                privacy=args.privacy,
                                 pose_backend=args.pose_backend, pose_model=args.pose_model,
                                 pose_detector=args.pose_detector,
                                 pose_landmarker=args.pose_landmarker, pose_detection_conf=args.pose_conf,
@@ -1365,6 +1372,37 @@ def main():
                                         for d in details if d.get('kind')=='face'],
                                  face_error=engine.face_error,
                                  details=[] if classic else details)
+                # 隐私过滤在发布源头做（不是在界面藏）：写盘、录制、导出都从这里取数。
+                # body   -> 去掉面部 0-10 号点、hands21、faces
+                # hands  -> 只留 hands21，去掉 people 与 faces
+                # skeleton -> 点全留，但下面不存 IR/深度图
+                if args.privacy != 'full':
+                    if args.privacy == 'body':
+                        for person in keypoints.get('people') or []:
+                            pose = person.get('pose33')
+                            if isinstance(pose, list):
+                                for i in range(min(11, len(pose))):
+                                    row = pose[i]
+                                    if isinstance(row, list) and len(row) >= 4:
+                                        row[0] = row[1] = 0.0
+                                        row[3] = 0.0
+                            for drop in ('pose33_model',):
+                                person.pop(drop, None)
+                        keypoints.pop('hands21', None)
+                        keypoints.pop('hand_sources', None)
+                        keypoints['faces'] = []
+                    elif args.privacy == 'hands':
+                        keypoints.pop('people', None)
+                        keypoints.pop('faces', None)
+                        keypoints.pop('leg_refinement', None)
+                        keypoints.pop('body_stability', None)
+                        keypoints['faces'] = []
+                    elif args.privacy == 'skeleton':
+                        keypoints['faces'] = [
+                            dict(person_id=d.get('person_id'), part=d.get('part'),
+                                 points=d['points'].tolist())
+                            for d in details if d.get('kind') == 'face']
+                    keypoints['privacy'] = args.privacy
                 if classic and applied and 'aligned_hand' not in evidence_saved:
                     evidence = OUT/'hand_alignment_check'
                     evidence.mkdir(exist_ok=True)
@@ -1408,7 +1446,11 @@ def main():
                     # from it. Hooking any earlier would let a replay pair a
                     # skeleton with a neighbour frame's depth.
                     if recorder is not None and recorder.state=='recording':
-                        recorder.write(sequence, rgb[:,:,0], sdk_depth, keypoints, people=len(people))
+                        # 隐私档：不落 IR 原图与深度（ir.bin 能辨识人，是最敏感的一路）。
+                        store_images = args.privacy == 'full'
+                        recorder.write(sequence, rgb[:,:,0] if store_images else None,
+                                       sdk_depth if store_images else None,
+                                       keypoints, people=len(people))
                     last_preview_save = now_save
                 if args.image or now_save-last_save >= 1:
                     write_json(OUT/'live_stats.json', stats)

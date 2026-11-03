@@ -53,6 +53,50 @@ static class Lang {
         A("文件","File"); A("显示","View"); A("语言 / Language","Language"); A("关于","About");
         A("泰合 Taihe","Taihe"); A("泰合 TH-MS01","Taihe TH-MS01"); A("运行日志","Runtime log");
         A("深度","Depth"); A("骨骼","Skeleton");
+        // ---- 隐私档位（显示菜单）----
+        A("隐私档位","Privacy"); A("全部","Full"); A("只露身体","Body only");
+        A("只露手","Hands only"); A("仅骨架","Skeleton only");
+        A("隐私档位：全部","Privacy: Full"); A("隐私档位：只露身体","Privacy: Body only");
+        A("隐私档位：只露手","Privacy: Hands only"); A("隐私档位：仅骨架","Privacy: Skeleton only");
+        // ---- 高级参数（阈值面板）----
+        A("高级参数…","Advanced parameters...");
+        A("高级参数（阈值）","Advanced parameters (thresholds)");
+        A("保存","Save"); A("取消","Cancel"); A("恢复默认","Reset to defaults");
+        A("改动下次「本机识别」时生效；删掉 config\\advanced_args.txt 即恢复默认。",
+          "Changes apply on the next \"Local recognition\"; delete config\\advanced_args.txt to restore defaults.");
+        A("跟踪阈值","Tracking threshold");
+        A("手部置信度","Hand confidence");
+        A("手部连续命中","Hand hits required");
+        A("每帧手数上限","Hands per frame");
+        A("手部刷新间隔","Hand refresh interval");
+        A("姿态缩放","Pose scale");
+        A("ID 保持秒数","ID keep seconds");
+        A("保持显示毫秒","Hold display (ms)");
+        A("重复框 IoU","Duplicate box IoU");
+        A("人数上限","Max people");
+        A("面部刷新间隔","Face refresh interval");
+        A("同一个人连续帧的判定门限。调低→ID 更容易保住但换人时易认错；调高→ID 更严但人一动就换号。",
+          "Gate for \"same person across frames\". Lower keeps IDs through occlusion but may swap people; higher is stricter but re-IDs on movement.");
+        A("红外下手本来难检。调高→手经常不出；调低→手乱闪出幽灵点。建议 0.25–0.35。",
+          "Hands are hard to see on IR. Higher hides them; lower flashes ghosts. 0.25-0.35 recommended.");
+        A("连续 N 帧检到手才上报。1=立即显示但抖；2=折中；3=最稳但慢半拍。红外建议 2。",
+          "Require N consecutive detections. 1=immediate but jittery; 2=balanced; 3=stable but delayed. Use 2 on IR.");
+        A("0=完全不做手（最快）；1=只做一只；≥2 才能双手。直接决定手部耗时。",
+          "0=skip hands (fastest); 1=one hand; >=2 for both. Drives hand cost.");
+        A("每 N 帧跑一次手部模型。手不需要每帧刷新时设 2–3 可省算力。",
+          "Run the hand model every N frames. 2-3 saves compute when hands need not refresh every frame.");
+        A("速度/精度主开关。0.5 大约快一倍，但远处/小目标的人会丢。演示建议 1.0。",
+          "Speed/accuracy switch. 0.5 is about 2x faster but loses distant/small people. Use 1.0 for demos.");
+        A("人出画后 ID 保留多久。太短→一遮挡就换号；太长→换人时认错成上一个人。",
+          "How long an ID survives out of view. Too short re-IDs on occlusion; too long confuses the next person.");
+        A("人刚丢时把最后一帧骨架再画多久（标 HOLD，不导出）。给画面缓冲，避免闪断。",
+          "Keep drawing the last skeleton this long after loss (marked HOLD, never exported). Prevents flicker.");
+        A("两个人体重叠度超过它就合并。太低→同一个人被算成两个；太高→两个人被当成一个。",
+          "Merge boxes above this overlap. Too low splits one person; too high merges two people.");
+        A("一帧最多处理几人。直接决定最坏情况耗时；单人场景设 1 最快。",
+          "Max people per frame. Sets worst-case cost; 1 is fastest for single-person scenes.");
+        A("每 N 帧跑一次 FaceLandmarker（478 点较贵）。1=每帧（更跟手但更耗）。",
+          "Run FaceLandmarker every N frames (478 pts is costly). 1=every frame (smoother, costlier).");
         A("连接设备…","Connect device…"); A("连接设备","Connect device");
         A("本机识别","Local recognition"); A("断开","Disconnect");
         A("查看日志（程序内）","View log (in app)"); A("打开日志目录","Open log folder");

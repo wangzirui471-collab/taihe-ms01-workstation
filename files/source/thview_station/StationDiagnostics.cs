@@ -410,6 +410,57 @@ public partial class StationForm {
         check("drawer_toggle_click",()=>clickCollapsed&&clickReopened,
             "collapsed="+clickCollapsed+" reopened="+clickReopened+" viewport="+viewportWhenCollapsed);
         SetDrawerOpen(savedDrawerState);
+        // ---- 隐私档位：四个档必须真的关掉对应部位（否则就是"假隐私"）----
+        int savedPrivacy=privacyMode;
+        bool[] savedGates={StationRenderer.ShowFacePoints,StationRenderer.ShowHandPoints,StationRenderer.ShowBodyPoints};
+        bool bodyOk=false,handsOk=false,skelOk=false,fullOk=false;
+        privacyMode=1;ApplyPrivacyMode();
+        bodyOk=!StationRenderer.ShowHandPoints&&!StationRenderer.ShowFacePoints&&StationRenderer.ShowBodyPoints;
+        privacyMode=2;ApplyPrivacyMode();
+        handsOk=StationRenderer.ShowHandPoints&&!StationRenderer.ShowBodyPoints;
+        privacyMode=3;ApplyPrivacyMode();
+        skelOk=StationRenderer.ShowHandPoints&&StationRenderer.ShowBodyPoints;
+        privacyMode=0;ApplyPrivacyMode();
+        fullOk=StationRenderer.ShowHandPoints&&StationRenderer.ShowBodyPoints;
+        check("privacy_modes_gate_rendering",()=>bodyOk&&handsOk&&skelOk&&fullOk,
+            "body="+bodyOk+" hands="+handsOk+" skeleton="+skelOk+" full="+fullOk);
+        // 隐私档写盘/读回：先设成 body 再存，读回来必须还是 body
+        //（注意顺序：上一段结束时 privacyMode 已被设回 0，得先改回 1 才存得对）。
+        privacyMode=1;SavePrivacyMode();
+        string privacyFile=Path.Combine(root,"config","privacy_mode.txt");
+        string privacyWritten=File.Exists(privacyFile)?File.ReadAllText(privacyFile).Trim():"(missing)";
+        privacyMode=0;LoadPrivacyMode();
+        bool privacyRestored=(privacyMode==1&&privacyWritten=="body");
+        check("privacy_config_roundtrip",()=>privacyRestored,
+            "wrote="+privacyWritten+" reread_mode="+privacyMode);
+        privacyMode=savedPrivacy;SavePrivacyMode();ApplyPrivacyMode();
+        StationRenderer.ShowFacePoints=savedGates[0];StationRenderer.ShowHandPoints=savedGates[1];StationRenderer.ShowBodyPoints=savedGates[2];
+        // ---- 高级参数面板：写入必须能读回，且非法字符被拒 ----
+        string advPath=AdvArgsPath();
+        string advBackup=null;
+        try{if(File.Exists(advPath))advBackup=File.ReadAllText(advPath);}catch(Exception){}
+        var advRows=BuildAdvRows();
+        EnsureAdvBoxes(advRows);      // 自检也要有控件才能走读写路径
+        advRows[0].Box.Value=0.55m;   // pose-tracking
+        advRows[5].Box.Value=0.75m;   // pose-scale
+        SaveAdvValues(advRows);
+        string advText=File.Exists(advPath)?File.ReadAllText(advPath):"";
+        bool advHasTracking=advText.Contains("pose-tracking=0.55");
+        bool advHasScale=advText.Contains("pose-scale=0.75");
+        foreach(var row in advRows)row.Box.Value=row.Default;
+        LoadAdvValues(advRows);
+        bool advReadBack=(advRows[0].Box.Value==0.55m&&advRows[5].Box.Value==0.75m);
+        // 注入测试：配置里写 --max-people 999 之类必须被 AdvancedArg 拒掉
+        File.WriteAllText(advPath,"max-people=2; --inject\npose-tracking=0.55\n");
+        bool advRejectsInjection=AdvancedArg("max-people","4")=="4";
+        bool advAcceptsClean=AdvancedArg("pose-tracking","0.3")=="0.55";
+        check("advanced_args_roundtrip",()=>advHasTracking&&advHasScale&&advReadBack&&advRejectsInjection&&advAcceptsClean,
+            "tracking="+advHasTracking+" scale="+advHasScale+" readback="+advReadBack
+            +" rejectInjection="+advRejectsInjection+" acceptClean="+advAcceptsClean);
+        try{
+            if(advBackup!=null)File.WriteAllText(advPath,advBackup);
+            else if(File.Exists(advPath))File.Delete(advPath);
+        }catch(Exception){}
         // A 方案的状态胶囊与底部信息条：必须真的有内容，不能是四个空壳。
         RefreshStatusPills(true);
         check("status_pills_and_info_bar",()=>camBadge.Text.Contains("相机")&&execBadge.Text.Contains("执行")

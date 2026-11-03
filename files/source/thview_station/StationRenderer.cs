@@ -20,6 +20,10 @@ public static class StationRenderer {
     // reporting visibility 0.99, so the caller decides per backend whether the
     // face chain may be drawn at all.
     public static bool ShowFacePoints = true;
+    // 隐私档位（config/privacy_mode.txt）：只露身体 / 只露手 / 仅骨架。
+    // 这两个开关只管"画不画"；数据侧的过滤在后端发布时做（见 ms01_detail_viewer_v4.py）。
+    public static bool ShowHandPoints = true;
+    public static bool ShowBodyPoints = true;
     public static Bitmap Compose(Bitmap frame, Dictionary<string, object> keypoints, bool chinese) {
         try { return ComposeCore(frame, keypoints, chinese); }
         catch (Exception error) {
@@ -51,6 +55,7 @@ public static class StationRenderer {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             int w = frame.Width, h = frame.Height;
             foreach (var person in people) {
+                if (!ShowBodyPoints) break;
                 object poseValue;
                 if (!person.TryGetValue("pose33_model", out poseValue) || !(poseValue is System.Collections.IEnumerable) || poseValue is string)
                     continue;
@@ -226,6 +231,7 @@ public static class StationRenderer {
         if(closed)g.DrawPolygon(pen,path.ToArray());else g.DrawLines(pen,path.ToArray());
     }
     static void DrawTopLevelHands(Bitmap frame, Dictionary<string, object> keypoints, bool chinese) {
+        if (!ShowHandPoints) return;
         object value;
         if (!keypoints.TryGetValue("hands21", out value) || !(value is System.Collections.IEnumerable) || value is string) return;
         using (var g = Graphics.FromImage(frame)) {

@@ -70,6 +70,17 @@ def export(session_dir: Path, output_dir: Path = None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     scale_m = reader.manifest.get('depth_scale_m') or reader.manifest.get('sdk_depth_scale_m')
     frames = len(reader)
+    # 隐私档位：录制时后端已按档位过滤过一遍（body 档的 0-10 号点被清零、hands 档没有 people）。
+    # 这里再挡一道，保证导出文件里也不会出现被禁的部位 —— 导出常常是要发出去的，
+    # 是最后一道关卡。旧会话没有 privacy 字段时按 full 处理（行为不变）。
+    privacy = 'full'
+    try:
+        privacy = reader.privacy()
+    except Exception:
+        privacy = 'full'
+    if privacy not in ('full', 'body', 'hands', 'skeleton'):
+        privacy = 'full'
+    FACE_JOINTS = set(range(11)) if privacy == 'body' else set()
     array = np.full((frames, 33, 3), np.nan, dtype=np.float32)
     rows = []
     has_z = False
@@ -83,6 +94,8 @@ def export(session_dir: Path, output_dir: Path = None) -> dict:
             pose = person.get('pose33') or []
             ranges = person.get('range33') or []
             for joint in range(min(33, len(pose))):
+                if joint in FACE_JOINTS:
+                    continue
                 point = pose[joint]
                 if not point or len(point) < 2:
                     continue
@@ -119,7 +132,10 @@ def export(session_dir: Path, output_dir: Path = None) -> dict:
                 xy_scale='pixel_as_mm_nominal',
                 z_source='tof_surface_range' if has_z else 'none',
                 depth_scale_m=scale_m, filled_joint_rows=len(rows),
-                note='Z 只在同帧深度有效且已标定米制时有值；缺失即 NaN/空，不用 0 代替。')
+                privacy=privacy,
+                note='Z 只在同帧深度有效且已标定米制时有值；缺失即 NaN/空，不用 0 代替。'
+                     + ('' if privacy == 'full' else
+                        '\n隐私档位=' + privacy + '：被禁部位在 npy 里是 NaN、CSV 里无对应行。'))
     (out / 'mocap_meta.json').write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding='utf-8')
     (out / 'README_动捕导出.md').write_text(_readme(meta), encoding='utf-8')
     return dict(output=str(out), frames=frames, rows=len(rows), has_z=has_z)

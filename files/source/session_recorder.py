@@ -106,7 +106,7 @@ class SessionRecorder:
     """把每一帧追加进会话目录。任何写入异常都不会抛到实时链路里。"""
 
     def __init__(self, sessions_root, source='MS01 IR', max_seconds=600.0, max_bytes=4 * 1024 ** 3,
-                 width=640, height=480, meta=None, queue_depth=8):
+                 width=640, height=480, meta=None, queue_depth=8, privacy='full'):
         self.root = Path(sessions_root)
         self.source = source
         self.max_seconds = max(1.0, float(max_seconds))
@@ -114,6 +114,7 @@ class SessionRecorder:
         self.width, self.height = int(width), int(height)
         self.meta = dict(meta or {})
         self.queue_depth = max(1, int(queue_depth))
+        self.privacy = privacy if privacy in ('full','body','hands','skeleton') else 'full'
         self.dir = None
         self.state = 'idle'
         self.stop_reason = None
@@ -226,11 +227,15 @@ class SessionRecorder:
             if self.started is not None and time.monotonic() - self.started > self.max_seconds:
                 self.stop('max_seconds')
                 return False
-            if ir_gray is None:
+            # 隐私档（body/hands/skeleton）下 ir_gray/depth16 为 None：不落原图。
+            # 这是刻意的 —— ir.bin 是 JPEG 灰度原图，能辨识人，最敏感。
+            if ir_gray is None and self.privacy == 'full':
                 raise ValueError('IR frame is missing')
             import numpy as np
+            # None 不能进 np.array()：会变成 dtype=object 的数组，下游
+            # `is not None` 判断就失效，_encode_ir 还会拿 object 数组去 imencode 报错。
             item = (int(sequence), round((time.monotonic() - self.started) * 1000, 1),
-                    np.array(ir_gray, copy=True),
+                    None if ir_gray is None else np.array(ir_gray, copy=True),
                     None if depth16 is None else np.array(depth16, copy=True),
                     keypoints,
                     None if people is None else int(people))
@@ -267,20 +272,23 @@ class SessionRecorder:
                 return
 
     def _append(self, sequence, time_ms, ir_gray, depth16, keypoints, people):
-        ir_payload = _encode_ir(ir_gray)
+        ir_payload = _encode_ir(ir_gray) if ir_gray is not None else None
         depth_payload = _encode_depth(depth16) if depth16 is not None else None
         key_blob = b''
         if keypoints is not None:
             key_blob = json.dumps(keypoints, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-        entry = dict(seq=int(sequence), t=time_ms, ir=[self._offset['ir'], len(ir_payload)])
-        self._ir.write(ir_payload)
-        self._offset['ir'] += len(ir_payload)
+        entry = dict(seq=int(sequence), t=time_ms,
+                     ir=([self._offset['ir'], len(ir_payload)] if ir_payload is not None else None))
+        if ir_payload is not None:
+            self._ir.write(ir_payload)
+            self._offset['ir'] += len(ir_payload)
         if depth_payload is not None:
             entry['depth'] = [self._offset['depth'], len(depth_payload)]
             self._depth.write(depth_payload)
             self._offset['depth'] += len(depth_payload)
         else:
             entry['depth'] = None
+        entry['privacy'] = self.privacy
         if key_blob:
             entry['kp'] = [self._offset['keypoints'], len(key_blob)]
             self._keypoints.write(key_blob)
@@ -455,7 +463,16 @@ class SessionReader:
         return handle.read(length)
 
     def ir(self, index):
-        return _decode_ir(self._blob('ir.bin', self.entries[index]['ir']))
+        payload = self._blob('ir.bin', self.entries[index].get('ir'))
+        return None if payload is None else _decode_ir(payload)
+
+    def privacy(self):
+        """录这段会话时的隐私档位；旧会话没有该字段时按 full 处理。"""
+        for entry in reversed(self.entries):
+            value = entry.get('privacy')
+            if value:
+                return value
+        return 'full'
 
     def depth(self, index):
         payload = self._blob('depth.bin', self.entries[index].get('depth'))

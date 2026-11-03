@@ -397,6 +397,26 @@ public partial class StationForm {
     }
     // The speed preset no longer picks a network: the model selectors in the
     // connect dialog do that, so "流畅" cannot silently swap the body model.
+    // 高级参数：config/advanced_args.txt 里 key=value，覆盖启动参数的硬编码默认值。
+    // 文件不存在或没有该键时用 fallback（保持旧行为不变）。数值一律用 InvariantCulture，
+    // 否则小数逗号地区会拼出 --pose-conf 0,40 让 python 报错。
+    string AdvancedArg(string key,string fallback){
+        try{
+            string path=Path.Combine(root,"config","advanced_args.txt");
+            if(!File.Exists(path))return fallback;
+            foreach(string line in File.ReadAllLines(path)){
+                int eq=line.IndexOf('=');
+                if(eq<=0)continue;
+                if(!string.Equals(line.Substring(0,eq).Trim(),key,StringComparison.OrdinalIgnoreCase))continue;
+                string value=line.Substring(eq+1).Trim();
+                if(value.Length==0)continue;
+                // 只放行安全字符，避免有人往配置里写 -- 让命令行注入别的参数
+                foreach(char c in value)if(!(char.IsDigit(c)||c=='.'||c=='-'||c=='+'))return fallback;
+                return value;
+            }
+        }catch(Exception){}
+        return fallback;
+    }
     string PerfPreset(out string poseScale,out string handEvery){
         switch(perfMode.SelectedIndex){
             case 0:poseScale="1.0";handEvery="1";return "精细";
@@ -601,10 +621,23 @@ public partial class StationForm {
                 Log("GPU 模式：手部模型换成 RTMPose（MediaPipe Hands 只有 CPU 实现）");
                 handKey=wantedHand;
             }
-            string args="-u "+Q(script)+" --native-capture --headless --rotate 180 --hand-budget 2"
-                       +" --pose-conf "+poseConf.Value.ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)+" --pose-tracking 0.3 --keep-seconds 10"
-                       +" --pose-scale "+poseScale+" --hand-every "+handEvery+" --hand-hits 1 --hold-ms 300 --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
+            string args="-u "+Q(script)+" --native-capture --headless --rotate 180"
+                       +" --hand-budget "+AdvancedArg("hand-budget","2")
+                       +" --pose-conf "+poseConf.Value.ToString("0.00",System.Globalization.CultureInfo.InvariantCulture)
+                       +" --pose-tracking "+AdvancedArg("pose-tracking","0.3")
+                       +" --keep-seconds "+AdvancedArg("keep-seconds","10")
+                       +" --pose-scale "+AdvancedArg("pose-scale",poseScale)
+                       +" --hand-every "+AdvancedArg("hand-every",handEvery)
+                       +" --hand-hits "+AdvancedArg("hand-hits","1")
+                       +" --hold-ms "+AdvancedArg("hold-ms","300")
+                       +" --duplicate-iou "+AdvancedArg("duplicate-iou","0.45")
+                       +" --max-people "+AdvancedArg("max-people","4")
+                       +" --hand-conf "+AdvancedArg("hand-conf","0.3")
+                       +" --face-every "+AdvancedArg("face-every","2")
+                       +" --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
                        +(bodyKey.StartsWith("mp_")?" --no-fallback":"");
+            // 隐私档位：后端按档位过滤发布内容并决定是否落 IR/深度原图。
+            args+=" --privacy "+(privacyMode==1?"body":privacyMode==2?"hands":privacyMode==3?"skeleton":"full");
             args+=" --hand-backend "+(handKey=="mp_hands"?"mediapipe":"rtmpose");
             // 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
             // 选 YOLO 也有脸。默认每 2 帧跑一次，菜单里关掉就不跑，省 CPU。

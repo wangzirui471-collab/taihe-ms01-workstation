@@ -28,6 +28,8 @@ public partial class StationForm : Form {
     DateTime lastFpsAt=DateTime.MinValue,lastPreviewAt=DateTime.MinValue;
     int legacyRetries; bool legacyRetryPending; bool closing;
     int lastCaptureRestarts; bool bodyIsRtmw; int faceMode=2;
+    // 隐私档位 0=全部 1=只露身体 2=只露手 3=仅骨架（config/privacy_mode.txt）
+    int privacyMode=0;
     FlowLayoutPanel badges;
     // 品牌标题与型号副标题：17 pt 的字比写死的位置宽，副标题写死在 (90,17) 时会压在
     // "泰合 Taihe" 上（截图里"Taihe"整段被盖住）。位置在 FitHeader 里按实际字宽算。
@@ -140,6 +142,39 @@ public partial class StationForm : Form {
         item.Text=faceMode==0?"面部点位：不显示":(faceMode==2?"面部点位：总是显示":"面部点位：自动（仅高精度档显示）");
     }
     void ApplyFaceMode(){StationRenderer.ShowFacePoints=faceMode==2||(faceMode==1&&bodyIsRtmw);}
+    // ---- 隐私档位 ------------------------------------------------------------
+    // 三个开关的组合决定画面画什么；数据侧的过滤在后端 --privacy 里做（发布源头）。
+    // 这里只管"画"，两边必须一致，否则会出现"界面上看不到、文件里却有"的假隐私。
+    static readonly string[] PrivacyKeys={"full","body","hands","skeleton"};
+    static readonly string[] PrivacyNamesZh={"全部","只露身体","只露手","仅骨架"};
+    static readonly string[] PrivacyNamesEn={"Full","Body only","Hands only","Skeleton only"};
+    string PrivacyName(int index){return useChinese?PrivacyNamesZh[index]:PrivacyNamesEn[index];}
+    void LoadPrivacyMode(){
+        try{string path=Path.Combine(root,"config","privacy_mode.txt");
+            if(File.Exists(path)){
+                string value=File.ReadAllText(path).Trim();
+                int idx=Array.IndexOf(PrivacyKeys,value);
+                if(idx>=0)privacyMode=idx;
+            }}catch(Exception){}
+        if(privacyMode<0||privacyMode>3)privacyMode=0;
+    }
+    void SavePrivacyMode(){
+        try{Directory.CreateDirectory(Path.Combine(root,"config"));
+            File.WriteAllText(Path.Combine(root,"config","privacy_mode.txt"),PrivacyKeys[privacyMode]);}catch(Exception){}
+    }
+    void ApplyPrivacyMode(){
+        bool face=privacyMode==0||privacyMode==3;
+        StationRenderer.ShowFacePoints=face&&(faceMode==2||(faceMode==1&&bodyIsRtmw));
+        StationRenderer.ShowHandPoints=privacyMode==0||privacyMode==2||privacyMode==3;
+        StationRenderer.ShowBodyPoints=privacyMode==0||privacyMode==1||privacyMode==3;
+    }
+    void UpdatePrivacyMenu(ToolStripMenuItem item){
+        item.Text=Lang.T("隐私档位")+"："+PrivacyName(privacyMode)+" ▾";
+        for(int i=0;i<item.DropDownItems.Count;i++){
+            var sub=item.DropDownItems[i] as ToolStripMenuItem;
+            if(sub!=null)sub.Checked=(i==privacyMode);
+        }
+    }
     static Button DrawerTab(string text,int width){
         var button=new Button{Text=text,Width=width,Height=24,FlatStyle=FlatStyle.Flat,
             BackColor=Color.FromArgb(24,40,57),ForeColor=Color.FromArgb(198,220,236)};
@@ -459,6 +494,9 @@ public partial class StationForm : Form {
         displayConf.Minimum=10;displayConf.Maximum=90;displayConf.TickFrequency=10;displayConf.Value=50;
         displayConf.Width=110;displayConf.Height=24;displayConf.AutoSize=false;displayConf.BackColor=Theme.Header;
         displayConfLabel.Text="显示阈值 0.50";displayConfLabel.ForeColor=Color.FromArgb(170,195,215);
+        var threshTip=new ToolTip();
+        threshTip.SetToolTip(displayConf,"只影响画出来的点：低于该可见度就不画。\n调低→骨架更完整但抖动/幽灵点变多；调高→画面干净但遮挡处肢体消失。\n不影响关节表数值与导出数据。");
+        threshTip.SetToolTip(displayConfLabel,"只影响画出来的点：低于该可见度就不画。\n不影响关节表数值与导出数据。");
         displayConfLabel.AutoSize=true;displayConfLabel.Font=new Font("Microsoft YaHei UI",8f);
         displayConf.ValueChanged+=(s,e)=>{
             StationRenderer.MinVisibility=displayConf.Value/100.0;
@@ -481,6 +519,7 @@ public partial class StationForm : Form {
         fileMenu.DropDownItems.Add("打开日志目录",null,(s,e)=>OpenFolder(legacyDir??output??Path.Combine(root,"outputs")));
         fileMenu.DropDownItems.Add("保存当前结果（JSON）",null,(s,e)=>ExportResult());
         fileMenu.DropDownItems.Add("诊断信息",null,(s,e)=>ShowDiagnostics());
+        fileMenu.DropDownItems.Add("高级参数…",null,(s,e)=>ShowAdvancedArgs());
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add("标注与训练…",null,(s,e)=>{using(var form=new AnnotationForm(root)){string savedProject=AnnotationProjectPath();if(savedProject.Length>0&&Directory.Exists(savedProject))form.OpenProject(savedProject);form.ShowDialog(this);}});
         fileMenu.DropDownItems.Add("退出",null,(s,e)=>Close());
@@ -498,6 +537,18 @@ public partial class StationForm : Form {
         faceItem.Click+=(s,e)=>{faceMode=(faceMode+1)%3;SaveFaceMode();ApplyFaceMode();UpdateFaceMenu(faceItem);};
         viewMenu.DropDownItems.Add(faceItem);
         LoadFaceMode();UpdateFaceMenu(faceItem);ApplyFaceMode();
+        // 隐私档位：四选一，改完立刻影响画面 + 后端 --privacy（下次连接生效）
+        var privacyItem=new ToolStripMenuItem();
+        for(int i=0;i<4;i++){
+            int index=i;
+            var sub=new ToolStripMenuItem(PrivacyName(index));
+            sub.Click+=(s2,e2)=>{privacyMode=index;SavePrivacyMode();ApplyPrivacyMode();UpdatePrivacyMenu(privacyItem);
+                UiLog("privacy mode -> "+PrivacyKeys[index]);};
+            privacyItem.DropDownItems.Add(sub);
+        }
+        viewMenu.DropDownItems.Add(new ToolStripSeparator());
+        viewMenu.DropDownItems.Add(privacyItem);
+        LoadPrivacyMode();ApplyPrivacyMode();UpdatePrivacyMenu(privacyItem);
         var langMenu=new ToolStripMenuItem("语言 / Language");
         var zhItem=new ToolStripMenuItem("中文"){CheckOnClick=true,Checked=true};
         var enItem=new ToolStripMenuItem("English"){CheckOnClick=true};
@@ -908,6 +959,120 @@ public partial class StationForm : Form {
         Log("---- 日志窗口 "+DateTime.Now.ToString("HH:mm:ss")+" ----");
         logWindow.Show(this);logWindow.BringToFront();
     }
+    // ---- 高级参数（阈值面板）-------------------------------------------------
+    // 以前这些只在启动参数里，现场调不了。这里集中列出来，写 config/advanced_args.txt，
+    // 下次「本机识别」时拼进命令行。每项都写明调大/调小的后果（直接来自实测）。
+    sealed class AdvRow{
+        public string Key,Label,Tip;public decimal Min,Max,Step,Default;
+        public NumericUpDown Box;
+    }
+    AdvRow[] BuildAdvRows(){
+        return new AdvRow[]{
+            new AdvRow{Key="pose-tracking",Label="跟踪阈值",Min=.10m,Max=.80m,Step=.05m,Default=.30m,
+                Tip="同一个人连续帧的判定门限。调低→ID 更容易保住但换人时易认错；调高→ID 更严但人一动就换号。"},
+            new AdvRow{Key="hand-conf",Label="手部置信度",Min=.10m,Max=.80m,Step=.05m,Default=.30m,
+                Tip="红外下手本来难检。调高→手经常不出；调低→手乱闪出幽灵点。建议 0.25–0.35。"},
+            new AdvRow{Key="hand-hits",Label="手部连续命中",Min=1,Max=3,Step=1,Default=1,
+                Tip="连续 N 帧检到手才上报。1=立即显示但抖；2=折中；3=最稳但慢半拍。红外建议 2。"},
+            new AdvRow{Key="hand-budget",Label="每帧手数上限",Min=0,Max=8,Step=1,Default=2,
+                Tip="0=完全不做手（最快）；1=只做一只；≥2 才能双手。直接决定手部耗时。"},
+            new AdvRow{Key="hand-every",Label="手部刷新间隔",Min=1,Max=5,Step=1,Default=1,
+                Tip="每 N 帧跑一次手部模型。手不需要每帧刷新时设 2–3 可省算力。"},
+            new AdvRow{Key="pose-scale",Label="姿态缩放",Min=.50m,Max=1.0m,Step=.25m,Default=1.0m,
+                Tip="速度/精度主开关。0.5 大约快一倍，但远处/小目标的人会丢。演示建议 1.0。"},
+            new AdvRow{Key="keep-seconds",Label="ID 保持秒数",Min=0,Max=60,Step=1,Default=10,
+                Tip="人出画后 ID 保留多久。太短→一遮挡就换号；太长→换人时认错成上一个人。"},
+            new AdvRow{Key="hold-ms",Label="保持显示毫秒",Min=0,Max=2000,Step=100,Default=300,
+                Tip="人刚丢时把最后一帧骨架再画多久（标 HOLD，不导出）。给画面缓冲，避免闪断。"},
+            new AdvRow{Key="duplicate-iou",Label="重复框 IoU",Min=.30m,Max=.70m,Step=.05m,Default=.45m,
+                Tip="两个人体重叠度超过它就合并。太低→同一个人被算成两个；太高→两个人被当成一个。"},
+            new AdvRow{Key="max-people",Label="人数上限",Min=1,Max=8,Step=1,Default=4,
+                Tip="一帧最多处理几人。直接决定最坏情况耗时；单人场景设 1 最快。"},
+            new AdvRow{Key="face-every",Label="面部刷新间隔",Min=1,Max=5,Step=1,Default=2,
+                Tip="每 N 帧跑一次 FaceLandmarker（478 点较贵）。1=每帧（更跟手但更耗）。"},
+        };
+    }
+    // 给每行造好 NumericUpDown：对话框与自检共用，免得自检里 Box 是 null。
+    void EnsureAdvBoxes(AdvRow[] rows){
+        foreach(var row in rows){
+            if(row.Box!=null&&!row.Box.IsDisposed)continue;
+            row.Box=new NumericUpDown{Minimum=row.Min,Maximum=row.Max,Increment=row.Step,
+                DecimalPlaces=(row.Step<1?2:0),Width=100,BackColor=Color.FromArgb(24,40,57),
+                ForeColor=Color.Gainsboro,Margin=new Padding(3)};
+        }
+    }
+    string AdvArgsPath(){return Path.Combine(root,"config","advanced_args.txt");}
+    void LoadAdvValues(AdvRow[] rows){
+        var saved=new Dictionary<string,decimal>(StringComparer.OrdinalIgnoreCase);
+        try{
+            if(File.Exists(AdvArgsPath()))
+                foreach(string line in File.ReadAllLines(AdvArgsPath())){
+                    int eq=line.IndexOf('=');
+                    if(eq<=0)continue;
+                    decimal v;
+                    if(decimal.TryParse(line.Substring(eq+1).Trim(),out v))saved[line.Substring(0,eq).Trim()]=v;
+                }
+        }catch(Exception){}
+        foreach(var row in rows){
+            decimal value;
+            row.Box.Value=saved.TryGetValue(row.Key,out value)
+                ?Math.Min(row.Max,Math.Max(row.Min,value))
+                :row.Default;
+        }
+    }
+    void SaveAdvValues(AdvRow[] rows){
+        try{
+            Directory.CreateDirectory(Path.Combine(root,"config"));
+            var text=new System.Text.StringBuilder();
+            text.AppendLine("# 高级参数（阈值面板）写入。改这里或在界面里改都行；删掉本文件即回到默认值。");
+            foreach(var row in rows)
+                text.AppendLine(row.Key+"="+row.Box.Value.ToString("0.####",System.Globalization.CultureInfo.InvariantCulture));
+            File.WriteAllText(AdvArgsPath(),text.ToString());
+        }catch(Exception error){UiLog("save advanced args failed: "+error.Message);}
+    }
+    void ShowAdvancedArgs(){
+        var rows=BuildAdvRows();
+        using(var form=new Form{Text=Lang.T("高级参数（阈值）"),ClientSize=new Size(640,560),
+            StartPosition=FormStartPosition.CenterParent,BackColor=Color.FromArgb(14,22,31),
+            ForeColor=Color.Gainsboro,Font=Font,FormBorderStyle=FormBorderStyle.FixedDialog,
+            MaximizeBox=false,MinimizeBox=false}){
+            var tip=new ToolTip();
+            var table=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),
+                ColumnCount=3,RowCount=rows.Length+1,AutoScroll=true};
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,140));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));
+            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<rows.Length+1;i++)table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            EnsureAdvBoxes(rows);
+            foreach(var row in rows){
+                var label=new Label{Text=Lang.T(row.Label),AutoSize=true,ForeColor=Color.FromArgb(198,220,236),
+                    Margin=new Padding(3,8,3,3)};
+                var hint=new Label{Text=Lang.T(row.Tip),AutoSize=true,MaximumSize=new Size(340,0),
+                    ForeColor=Color.FromArgb(150,180,200),Margin=new Padding(6,8,3,3)};
+                tip.SetToolTip(row.Box,Lang.T(row.Tip));
+                tip.SetToolTip(label,Lang.T(row.Tip));
+                table.Controls.Add(label);table.Controls.Add(row.Box);table.Controls.Add(hint);
+            }
+            LoadAdvValues(rows);
+            var buttons=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=46,FlowDirection=FlowDirection.RightToLeft,
+                Padding=new Padding(8),BackColor=Color.FromArgb(19,33,46)};
+            var ok=new Button{Text=Lang.T("保存"),Width=96,Height=28,BackColor=Color.FromArgb(30,120,80),
+                ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+            var cancel=new Button{Text=Lang.T("取消"),Width=96,Height=28,BackColor=Color.FromArgb(60,70,80),
+                ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+            var reset=new Button{Text=Lang.T("恢复默认"),Width=96,Height=28,BackColor=Color.FromArgb(70,80,90),
+                ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+            reset.Click+=(s2,e2)=>{foreach(var row in rows)row.Box.Value=row.Default;};
+            ok.Click+=(s2,e2)=>{SaveAdvValues(rows);UiLog("advanced args saved -> "+AdvArgsPath());form.DialogResult=DialogResult.OK;};
+            cancel.Click+=(s2,e2)=>form.DialogResult=DialogResult.Cancel;
+            buttons.Controls.Add(ok);buttons.Controls.Add(cancel);buttons.Controls.Add(reset);
+            form.Controls.Add(table);form.Controls.Add(buttons);
+            var note=new Label{Dock=DockStyle.Top,Height=30,Text=Lang.T("改动下次「本机识别」时生效；删掉 config\\advanced_args.txt 即恢复默认。"),
+                ForeColor=Color.FromArgb(150,180,200),Padding=new Padding(12,6,12,0)};
+            form.Controls.Add(note);
+            form.ShowDialog(this);
+        }
+    }
     void SaveLanguage(){try{File.WriteAllText(Path.Combine(root,"config","lang.txt"),useChinese?"zh":"en");}catch(Exception){}}
     void LoadLanguage(){try{string path=Path.Combine(root,"config","lang.txt");if(File.Exists(path))useChinese=File.ReadAllText(path).Trim()!="en";}catch(Exception){}}
     // 切换语言：整树重刷一遍，再把会拼中文的动态文案重算（tick 每帧也会再刷，
@@ -971,6 +1136,8 @@ public partial class StationForm : Form {
         Field(body,"执行设备（本机识别）",execDevice);
         body.Controls.Add(new Label{Text="GPU 需要目录里有 gpu-deps；缺了会弹窗让你选「先用 CPU」或「取消启动」",Width=350,Height=22,ForeColor=Color.FromArgb(120,150,170),Font=new Font(Font.FontFamily,8f),Margin=new Padding(0,2,0,6)});
         poseConf.Minimum=.20m;poseConf.Maximum=.80m;poseConf.Increment=.05m;poseConf.DecimalPlaces=2;poseConf.Value=.40m;poseConf.Width=90;
+        var confTip=new ToolTip();
+        confTip.SetToolTip(poseConf,"人体检测/存在置信度门限（推理层）。\n调高→更难漏检误检，但人远/半身时识别不出；调低→人人都能出，但椅子/影子会误判成人。\n改完下次「本机识别」生效。");
         body.Controls.Add(new Label{Text="检测置信度（人体）",Width=350,Height=20,ForeColor=Color.FromArgb(130,160,180)});
         body.Controls.Add(poseConf);
         var row=new FlowLayoutPanel{Width=350,Height=42};
