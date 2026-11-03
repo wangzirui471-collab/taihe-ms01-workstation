@@ -255,7 +255,7 @@ public partial class StationForm {
         string full=paneCaptionFull.Length>0?paneCaptionFull:"深度图（SDK 原始值）";
         string brief=paneCaptionBrief.Length>0?paneCaptionBrief:"深度";
         int need=TextRenderer.MeasureText(full,paneCaption.Font).Width;
-        paneCaption.Text=need<=paneCaption.Width-8?full:brief;
+        paneCaption.Text=Lang.T(need<=paneCaption.Width-8?full:brief);
     }
     void RefreshSkeletonPane(){
         // Old-style view: black canvas with body/hand skeleton only, no IR.
@@ -367,6 +367,7 @@ public partial class StationForm {
         return found;
     }
     void UiLog(string message){
+        message=Lang.LogText(message);   // 日志恒为英文（用户要求）
         try{string dir=Path.Combine(root,"outputs");Directory.CreateDirectory(dir);
             File.AppendAllText(Path.Combine(dir,"station_ui.log"),DateTime.Now.ToString("HH:mm:ss ")+message+Environment.NewLine);}catch(Exception){}
     }
@@ -1123,11 +1124,11 @@ public partial class StationForm {
         if(tempBadge!=null)tempBadge.Set("温度 "+temp,temp=="--"?Theme.BadgeIdle:Theme.BadgeOk);
         // 底部信息条：这一帧是谁、多久以前、花了多久算出来、距离什么口径。
         // 字数按 330 px 窄画面算过（第一版写全称被截断），详细口径看状态胶囊。
-        string caliber=hasRange&&hasIntrinsics?"三维距离可用"
+        string caliber=Lang.T(hasRange&&hasIntrinsics?"三维距离可用"
             :hasRange?"仅轴向差"
             :hasIntrinsics?"深度带*"
-            :"未标定";
-        if(infoBar!=null)infoBar.Text="帧"+lastProcessed+" · 骨骼"+Math.Round(keypointAgeMs)+"ms · 推理"
+            :"未标定");
+        if(infoBar!=null)infoBar.Text=Lang.T("帧")+lastProcessed+" · "+Lang.T("骨骼")+Math.Round(keypointAgeMs)+"ms · "+Lang.T("推理")
             +Math.Round(lastInferenceMs)+"ms · "+caliber;
     }
     void RefreshLegacy(){

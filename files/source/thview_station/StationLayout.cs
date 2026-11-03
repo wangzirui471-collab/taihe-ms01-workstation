@@ -96,10 +96,10 @@ public partial class StationForm : Form {
             backendBadge.Width=96;bodyBadge.Width=88;handBadge.Width=88;
             badges.Width=470;
         }else{
-            backendBadge.Width=132;bodyBadge.Width=100;handBadge.Width=104;
+            backendBadge.Width=168;bodyBadge.Width=112;handBadge.Width=104;
             // 宽度按徽标+标签+滑块实测留 20 px 余量：写 620 时滑块右边界是 639，
             // 会被 display_slider_visible 这条断言判不通过。
-            badges.Width=692;
+            badges.Width=742;
         }
         PositionBrandBlock();
         FitStatusRow();
@@ -240,7 +240,7 @@ public partial class StationForm : Form {
             }
         }
         if(index==3)drawerLog.Text=logs.Text;
-        if(drawerView!=null)drawerView.Text=ViewTitle(index)+" ▾";
+        if(drawerView!=null)drawerView.Text=Lang.T(ViewTitle(index))+" ▾";
         if(drawerViewMenu!=null)
             for(int i=0;i<drawerViewMenu.Items.Count&&i<4;i++)
                 ((ToolStripMenuItem)drawerViewMenu.Items[i]).Checked=i==index;
@@ -252,7 +252,7 @@ public partial class StationForm : Form {
     void SetDrawerOpen(bool open){
         drawerOpen=open;
         if(split!=null)split.Panel2Collapsed=!open;
-        toggleDrawer.Text=open?"收起 ▶":"展开 ◀";
+        toggleDrawer.Text=Lang.T(open?"收起 ▶":"展开 ◀");
         if(open&&drawerTab==0)RefreshJointTable(true);
         // 收起/展开会改变可用宽度：不重算的话重新展开时 SplitterDistance 还是旧的，
         // 抽屉可能只露出几十像素（窗口在收起期间变过大小就一定会踩到）。
@@ -328,7 +328,7 @@ public partial class StationForm : Form {
         try{return TextRenderer.MeasureText(sample,jointTable.Font).Width+12;}
         catch(Exception){return 64;}
     }
-    bool fittingHint;
+    bool fittingHint;int hintMeasuredWidth=-1;string hintMeasuredText="";
     // 提示行高度跟着换行结果走：22 px 固定高只够一行，长句会被静默切掉。
     // 抽屉被拖窄时改用短句，避免"为了说明一件事吃掉半个表格"。
     const string HintFull="距离列前一个数是 SDK 原始单位，带 * 为厂商毫米约定换算、未现场标定；角度带“平”是图像平面角。点一行高亮该关节。";
@@ -338,8 +338,11 @@ public partial class StationForm : Form {
         fittingHint=true;
         try{
             int width=Math.Max(140,drawerHint.Width);
-            string wanted=width<320?HintBrief:HintFull;
+            // 文案随语言走；宽度没变且文字没变就不重新量（每帧都会调到这）。
+            string wanted=Lang.T(width<320?HintBrief:HintFull);
             if(drawerHint.Text!=wanted)drawerHint.Text=wanted;
+            if(width==hintMeasuredWidth&&drawerHint.Text==hintMeasuredText)return;
+            hintMeasuredWidth=width;hintMeasuredText=drawerHint.Text;
             int need=TextRenderer.MeasureText(drawerHint.Text,drawerHint.Font,new Size(width,int.MaxValue),
                 TextFormatFlags.WordBreak).Height+4;
             float want=Math.Max(20,Math.Min(84,need));
@@ -375,7 +378,10 @@ public partial class StationForm : Form {
     DateTime lastDepthStamp=DateTime.MinValue;
     int lastProcessed=0; double inferFps=0,displayFps=0,keypointAgeMs=0,lastInferenceMs=0;
     Form deviceWindow,logWindow; bool rotateWhole,mirrorWhole;
-    bool useChinese=true; System.Collections.Generic.Dictionary<string,object> lastKeypoints;
+    // useChinese 是 Lang.Zh 的别名：渲染/HUD 已经按它分支，词表也按它选方向，
+    // 必须是同一个开关，否则会出现"界面是英文、画面上还是中文"。
+    bool useChinese{get{return Lang.Zh;}set{Lang.Zh=value;}}
+    System.Collections.Generic.Dictionary<string,object> lastKeypoints;
     readonly TextBox remote=new TextBox(), token=new TextBox(), cameraIp=new TextBox(), logs=new TextBox();
     readonly ComboBox role=new ComboBox(), fps=new ComboBox(), provider=new ComboBox(), display=new ComboBox(), perfMode=new ComboBox(), execDevice=new ComboBox();
     readonly Button connect=new Button(), disconnect=new Button();
@@ -446,9 +452,9 @@ public partial class StationForm : Form {
         var subtitle=brandSubtitle;
         // Width must fit the four badges + label + trackbar; the old 480 px
         // clipped the slider so the threshold could not be dragged at all.
-        badges=new FlowLayoutPanel{Dock=DockStyle.Right,Width=692,FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(0,12,12,0),BackColor=Theme.Header};
+        badges=new FlowLayoutPanel{Dock=DockStyle.Right,Width=742,FlowDirection=FlowDirection.LeftToRight,WrapContents=false,Padding=new Padding(0,12,12,0),BackColor=Theme.Header};
         // 徽标宽度：84 px 时"后端 本机识别"会被截成"后端 本"（第一版就是这样）。
-        backendBadge.Width=132;bodyBadge.Width=100;handBadge.Width=104;fpsBadge.Width=88;
+        backendBadge.Width=168;bodyBadge.Width=112;handBadge.Width=104;fpsBadge.Width=88;
         foreach(var badge in new[]{backendBadge,bodyBadge,handBadge,fpsBadge}){badge.Height=24;badges.Controls.Add(badge);}
         displayConf.Minimum=10;displayConf.Maximum=90;displayConf.TickFrequency=10;displayConf.Value=50;
         displayConf.Width=110;displayConf.Height=24;displayConf.AutoSize=false;displayConf.BackColor=Theme.Header;
@@ -495,8 +501,8 @@ public partial class StationForm : Form {
         var langMenu=new ToolStripMenuItem("语言 / Language");
         var zhItem=new ToolStripMenuItem("中文"){CheckOnClick=true,Checked=true};
         var enItem=new ToolStripMenuItem("English"){CheckOnClick=true};
-        zhItem.Click+=(s,e)=>{useChinese=true;zhItem.Checked=true;enItem.Checked=false;SaveLanguage();UpdateConnectLabel();};
-        enItem.Click+=(s,e)=>{useChinese=false;enItem.Checked=true;zhItem.Checked=false;SaveLanguage();UpdateConnectLabel();};
+        zhItem.Click+=(s,e)=>{useChinese=true;zhItem.Checked=true;enItem.Checked=false;SaveLanguage();ApplyLanguage();};
+        enItem.Click+=(s,e)=>{useChinese=false;enItem.Checked=true;zhItem.Checked=false;SaveLanguage();ApplyLanguage();};
         langMenu.DropDownItems.Add(zhItem);langMenu.DropDownItems.Add(enItem);
         var aboutMenu=new ToolStripMenuItem("关于");
         aboutMenu.DropDownItems.Add("使用教程",null,(s,e)=>OpenFile(Path.Combine(project,"README.md")));
@@ -582,9 +588,9 @@ public partial class StationForm : Form {
         try{string paneFile=Path.Combine(root,"config","right_pane.txt");
             if(File.Exists(paneFile)&&File.ReadAllText(paneFile).Trim()=="skeleton")rightPaneMode.SelectedIndex=1;
             else rightPaneMode.SelectedIndex=0;}catch(Exception){rightPaneMode.SelectedIndex=0;}
-        depthCaption.Text=rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）";
+        depthCaption.Text=Lang.T(rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）");
         rightPaneMode.SelectedIndexChanged+=(s,e)=>{
-            depthCaption.Text=rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）";
+            depthCaption.Text=Lang.T(rightPaneMode.SelectedIndex==1?"IR 骨骼（黑底，旧版视图）":"SDK 深度（近=红/远=蓝）");
             if(paneMode.SelectedIndex!=rightPaneMode.SelectedIndex)paneMode.SelectedIndex=rightPaneMode.SelectedIndex;
             try{Directory.CreateDirectory(Path.Combine(root,"config"));
                 File.WriteAllText(Path.Combine(root,"config","right_pane.txt"),rightPaneMode.SelectedIndex==1?"skeleton":"depth");
@@ -690,6 +696,8 @@ public partial class StationForm : Form {
                 RefreshStatusPills();
                 if(roiEditing)RefreshRoiEditor();
                 if(++cycles%15==0&&worker!=null)RefreshStats();
+                ApplyLang(false);   // 浅层：只译 Text 与表格，不动下拉项
+                try{FitDrawerHint();}catch(Exception){}
             }catch(Exception error){Log("界面刷新异常（已忽略）："+error.Message);UiLog("定时器异常："+error.Message);}
         };
         tick.Start();
@@ -709,6 +717,9 @@ public partial class StationForm : Form {
         LoadDualPane();
         BuildRoiEditor();
         LoadLanguage();
+        // 日志文本框是运行日志/Python 输出，不参与翻译。
+        Lang.SkipControl(logs);Lang.SkipControl(drawerLog);
+        ApplyLanguage();
     }
     Button StatusButton(string text,int width){
         var button=new Button{Text=text,Width=width,Height=24,FlatStyle=FlatStyle.Flat,
@@ -899,6 +910,28 @@ public partial class StationForm : Form {
     }
     void SaveLanguage(){try{File.WriteAllText(Path.Combine(root,"config","lang.txt"),useChinese?"zh":"en");}catch(Exception){}}
     void LoadLanguage(){try{string path=Path.Combine(root,"config","lang.txt");if(File.Exists(path))useChinese=File.ReadAllText(path).Trim()!="en";}catch(Exception){}}
+    // 切换语言：整树重刷一遍，再把会拼中文的动态文案重算（tick 每帧也会再刷，
+    // 这一步是为了切换瞬间就换掉，不用等下一次刷新）。
+    // 设备窗/日志窗是独立 Form，不在主窗 Controls 树里：只翻译主窗会漏掉它们。
+    void ApplyLang(bool deep){
+        Lang.Apply(this,deep);
+        if(deviceWindow!=null)Lang.Apply(deviceWindow,deep);
+        if(logWindow!=null)Lang.Apply(logWindow,deep);
+    }
+    void ApplyLanguage(){
+        try{UpdateConnectLabel();}catch(Exception){}
+        try{RefreshDevicePage(true);}catch(Exception){}
+        // 必须 force：RefreshStatusPills(false) 在数据没变时跳过重绘，切语言后
+        // 拼接文案会留在旧语言上，被切词器半改写成"帧0 · skeleton0"这种垃圾。
+        try{RefreshStatusPills(true);}catch(Exception){}
+        try{RefreshJointTable(true);}catch(Exception){}
+        try{SetDrawerOpen(drawerOpen);}catch(Exception){}
+        try{RefreshRightPaneMode();}catch(Exception){}
+        // 切语言时才走 deep：连下拉项一起译（每帧译会触发 SelectedIndexChanged）。
+        ApplyLang(true);
+        try{FitDrawerHint();}catch(Exception){}
+        try{FitHeader();}catch(Exception){}
+    }
     void UpdateConnectLabel(){
         connect.Text=useChinese?"本机识别":"Local recognition";
     }
@@ -1037,7 +1070,7 @@ public partial class StationForm : Form {
         else if(key=="mp_heavy")text="MediaPipe heavy：精度介于 full 与 RTMW 之间，模型文件默认不随包。";
         else text="MediaPipe full：默认档，本机实测约 8 fps；33 点里含脚跟/脚趾与面部 11 点。红外面部点位不稳，可用显示菜单关掉。";
         if(HandModelKey()=="mp_hands")text+="\n手部用 MediaPipe（RTMPose 缺席时的后备）。";
-        modelHint.Text=text;
+        modelHint.Text=Lang.T(text);
     }
     string TrainingStudioPath(){
         try{

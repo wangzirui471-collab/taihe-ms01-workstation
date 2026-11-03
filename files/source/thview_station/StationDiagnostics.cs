@@ -214,7 +214,28 @@ public partial class StationForm {
         if(deviceWindow!=null)UiShot(directory,"ui_auto_device.png",deviceWindow);
         useChinese=false;UpdateConnectLabel();
         check("english_connect_label",()=>connect.Text=="Local recognition","got "+connect.Text);
+        // 整界面英文：切到英文后把树重刷一遍，再数还剩多少汉字。
+        // 漏译一处就在这里现形（语言菜单里的"中文"二字是故意保留的，不计）。
+        Lang.Zh=false;
+        try{RefreshDevicePage(true);RefreshStatusPills(true);RefreshJointTable(true);}catch(Exception){}
+        ApplyLang(true);Application.DoEvents();
+        var englishLeftovers=new List<string>();
+        // 扫描也要覆盖设备窗/日志窗：它们是独立 Form，只扫主窗会漏掉一整块界面。
+        int englishCjk=Lang.ScanChinese(this,englishLeftovers);
+        if(deviceWindow!=null)englishCjk+=Lang.ScanChinese(deviceWindow,englishLeftovers);
+        if(logWindow!=null)englishCjk+=Lang.ScanChinese(logWindow,englishLeftovers);
+        check("lang_english_complete",()=>englishCjk==0,"cjk_left="+englishCjk+(englishLeftovers.Count>0?" e.g. "+string.Join(" | ",englishLeftovers.ToArray()):""));
         UiShot(directory,"ui_auto_english.png",this);
+        // 切回中文后同样要全部回到中文（不能只换一半）。
+        Lang.Zh=true;
+        try{RefreshDevicePage(true);RefreshStatusPills(true);RefreshJointTable(true);}catch(Exception){}
+        ApplyLang(true);Application.DoEvents();
+        var chineseLeftovers=new List<string>();
+        int englishStill=Lang.CountEnglish(this,chineseLeftovers);
+        if(deviceWindow!=null)englishStill+=Lang.CountEnglish(deviceWindow,chineseLeftovers);
+        if(logWindow!=null)englishStill+=Lang.CountEnglish(logWindow,chineseLeftovers);
+        check("lang_chinese_restore",()=>englishStill==0&&connect.Text=="本机识别",
+            "en_left="+englishStill+" connect="+connect.Text+(chineseLeftovers.Count>0?" e.g. "+string.Join(" | ",chineseLeftovers.ToArray()):""));
         useChinese=true;UpdateConnectLabel();
         check("chinese_connect_label",()=>connect.Text=="本机识别","got "+connect.Text);
         rotateWhole=true;bool rotateOk=false;
