@@ -542,54 +542,9 @@ public partial class StationForm {
     static void SetStartEnv(ProcessStartInfo start,string name,string value){
         try{start.EnvironmentVariables[name]=value;}catch(ArgumentException){}
     }
-    System.Windows.Forms.Timer temperatureTimer;
+    // RGB 版没有红外传感器，不需要温度轮询。保留 sensorTemperature="--"
+    // 和字段本身，避免其它 UI 文案/导出引用处报错；不再启动 sensor_temp.py。
     string sensorTemperature="--";
-    volatile bool temperatureBusy;
-    void StartTemperaturePolling(){
-        if(temperatureTimer!=null)return;
-        temperatureTimer=new System.Windows.Forms.Timer{Interval=10000};
-        temperatureTimer.Tick+=(s,e)=>System.Threading.Tasks.Task.Run(()=>RefreshTemperature());
-        temperatureTimer.Start();
-        System.Threading.Tasks.Task.Run(()=>RefreshTemperature());
-    }
-    void RefreshTemperature(){
-        // ms01_open() takes the USB device. Opening it while the recognition
-        // process is streaming can drop frames or fail, so only probe when the
-        // SDK is idle, and never overlap two probes.
-        if(temperatureBusy||legacyProc!=null||worker!=null)return;
-        temperatureBusy=true;
-        try{
-            string script=Path.Combine(root,"app","thview_station","sensor_temp.py");
-            if(!File.Exists(script)){sensorTemperature="--";return;}
-            var start=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-u "+Q(script)){
-                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
-                WorkingDirectory=root};
-            using(var process=Process.Start(start)){
-                // Read both pipes asynchronously: a child that dies on a full
-                // stderr pipe must not block the UI thread forever.
-                var stdout=process.StandardOutput.ReadToEndAsync();
-                var stderr=process.StandardError.ReadToEndAsync();
-                if(!process.WaitForExit(8000)){try{process.Kill();}catch(Exception){}}
-                string output=stdout.Result;
-                // ms01_open prints the whole device-configuration block first, so
-                // the JSON is the last line, not the whole stream.
-                string payload=null;
-                foreach(var line in output.Split(new char[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
-                    string trimmed=line.Trim();
-                    if(trimmed.StartsWith("{")&&trimmed.EndsWith("}"))payload=trimmed;
-                }
-                if(payload==null){sensorTemperature="--";return;}
-                var data=json.Deserialize<System.Collections.Generic.Dictionary<string,object>>(payload);
-                object ok,celsius;
-                if(data.TryGetValue("ok",out ok)&&Convert.ToBoolean(ok)&&data.TryGetValue("celsius",out celsius)){
-                    sensorTemperature=Convert.ToString(celsius)+" °C";
-                }else{
-                    sensorTemperature="--";
-                }
-            }
-        }catch(Exception){sensorTemperature="--";}
-        finally{temperatureBusy=false;}
-    }
     System.Windows.Forms.Timer deviceTimer;
     bool cameraPresent;
     void StartDeviceWatch(){
@@ -727,7 +682,7 @@ public partial class StationForm {
                        +" --max-people "+AdvancedArg("max-people","4")
                        +" --hand-conf "+AdvancedArg("hand-conf","0.3")
                        +" --face-every "+AdvancedArg("face-every","2")
-                       +" --export-hz 30 --raw-preview --depth-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
+                       +" --export-hz 30 --raw-preview --stop-file "+Q(Path.Combine(legacyDir,"stop.request"))
                        +(bodyKey.StartsWith("mp_")?" --no-fallback":"");
             // 隐私档位：后端按档位过滤发布内容并决定是否落 IR/深度原图。
             args+=" --privacy "+(privacyMode==1?"body":privacyMode==2?"hands":privacyMode==3?"skeleton":"full");
@@ -736,10 +691,7 @@ public partial class StationForm {
             // 选 YOLO 也有脸。默认每 2 帧跑一次，菜单里关掉就不跑，省 CPU。
             if(faceMode>0)args+=" --faces --face-every 2";
             args+=BodyModelArgs(bodyKey);
-            // A saved known-distance calibration switches the backend from raw
-            // SDK units to metres; without it the ranges stay labelled as raw.
-            if(depthScaleM>0)
-                args+=" --depth-scale-m "+depthScaleM.ToString("0.0000000",System.Globalization.CultureInfo.InvariantCulture)+" --depth-scale-verified";
+            // RGB 版：没有 ToF 深度，不再传深度标定参数（depthScaleM）。
             args+=" --output-dir "+Q(legacyDir);
             UiLog("性能档位="+preset+" 人体模型="+bodyModel.Text+" 手部模型="+handModel.Text+" pose_scale="+poseScale+" hand_every="+handEvery);
             var start=new ProcessStartInfo(python,args){WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,

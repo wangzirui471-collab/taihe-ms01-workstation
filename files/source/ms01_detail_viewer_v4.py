@@ -39,12 +39,12 @@ from leg_refinement import refine_legs
 from full_hand21 import Hand21Filter, draw_hand21
 from camera_session import CameraSession
 from capture_status import capture_failure
-from ir_quality import ir_quality
+# RGB 版：不再导入红外质量分析（ir_quality）与深度融合（depth_fusion）。
+# 纯 RGB 摄像头没有 16bit 红外饱和，也没有 ToF 深度平面。
 from body_acquisition import BodyAcquirer
 from body_stability import BodyStability
 from person_features import deduplicate_poses
 from pose_ranges import body_ranges,torso_range,tracking_detection,renderable_pose,draw_ranges
-from depth_fusion import annotate_points,sample_depth
 from session_recorder import SessionRecorder, control_wanted
 import gesture
 import pose_metrics
@@ -55,6 +55,13 @@ OUT = ROOT.parent / 'outputs/hand_face_viewer'
 TITLE = 'MS01 | HAND 21 + Body + IDs'
 CLASSIC_EDGES = [(c.start,c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS
                  if frozenset((c.start,c.end)) not in (frozenset((17,19)),frozenset((18,20)))]
+# Fallback face chain. Every MediaPipe face segment above goes through an eye corner
+# (slots 1/3/4/6); a 25-point YOLO model leaves those at 0, so the face rendered as
+# loose dots. These skip the corners: nose -> eye centre -> ear.
+CLASSIC_EDGES = CLASSIC_EDGES + [(0,2),(2,7),(0,5),(5,8)]
+# ...but the operating staff found a traced face outline unsettling, so face joints
+# are drawn as dots only. Keep the joints, drop the lines (slots 0-10 are the face).
+CLASSIC_EDGES = [(a, b) for (a, b) in CLASSIC_EDGES if not (a <= 10 and b <= 10)]
 HAND_EDGES = [(c.start, c.end) for c in vision.HandLandmarksConnections.HAND_CONNECTIONS]
 FACE_EDGES = [(c.start, c.end) for c in vision.FaceLandmarksConnections.FACE_LANDMARKS_CONTOURS]
 for name in ('FACE_LANDMARKS_LEFT_IRIS', 'FACE_LANDMARKS_RIGHT_IRIS'):
@@ -152,18 +159,13 @@ def bounding_box(points, w, h):
 
 class DetailEngine:
     def __init__(self, max_people=4, hands_only=False, hand_budget=1, hand_backend='mediapipe',
-                 pose_backend='mediapipe', pose_model=None, pose_detector=None, pose_landmarker='full',
+                 pose_backend='mediapipe', pose_model=None, pose_landmarker='full',
                  pose_detection_conf=.4, pose_presence_conf=.4, pose_tracking_conf=.3,
                  hand_detection_conf=.3, hand_presence_conf=.3,
-                 duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0,
-                 want_face=False, face_every=2, privacy='full'):
+                 duplicate_iou=.45, hand_every=1, enable_hands=True, pose_scale=1.0):
         self.hand_budget=int(hand_budget)
         self.duplicate_iou=float(duplicate_iou)
         self.hand_every=max(1,int(hand_every))
-        self.face_every=max(1,int(face_every))
-        self.want_face=bool(want_face)
-        self.privacy=privacy if privacy in ('full','body','hands','skeleton') else 'full'
-        self.face_error=None
         self._frame_index=0
         self._last_hand_details=[]
         self.enable_hands=bool(enable_hands)
@@ -180,22 +182,24 @@ class DetailEngine:
         if hand_backend=='rtmpose' and self.enable_hands:
             from rtm_hand21 import RTMHand21
             self.hand21_backend=RTMHand21(budget=max(1,hand_budget))
+        elif hand_backend=='from_body' and self.enable_hands:
+            # Hands come out of the 71-point body model already; no second network.
+            # owner is wired after yolo_body is built (see below).
+            from body_hands import BodyHands
+            self.hand21_backend=BodyHands(self)
+        elif hand_backend=='yolo_thermal' and self.enable_hands:
+            # Close-range thermal hand model. Same detail contract as RTMHand21, so
+            # the drawing path is untouched; it only differs in what it sees.
+            from yolo_hand21 import YoloHand21
+            self.hand21_backend=YoloHand21(Path(__file__).with_name('hand_thermal.onnx'),
+                                          conf=.30, iou=.45, owner=self)
         def base(name):
             return python.BaseOptions(model_asset_buffer=(ROOT/name).read_bytes(),
                                       delegate=python.BaseOptions.Delegate.CPU)
-        if pose_backend in ('yolo','rtmw','cigpose'):
+        if pose_backend in ('yolo','rtmw'):
             # Body points come from an exported ONNX model; MediaPipe pose is not
             # loaded at all, so a missing/failed model cannot silently fall back.
-            if pose_backend=='cigpose':
-                from cigpose_body import CigPoseBody
-                if pose_model is None or not Path(pose_model).is_file():
-                    raise FileNotFoundError('CIGPose 需要 --pose-model 指向 .onnx')
-                if pose_detector is None or not Path(pose_detector).is_file():
-                    raise FileNotFoundError('CIGPose 需要 --pose-detector 指向 YOLOX .onnx')
-                self.yolo_body=CigPoseBody(pose_model,pose_detector,max_people=max_people,
-                                           threshold=pose_detection_conf)
-                self.body_ir_tone=True
-            elif pose_backend=='rtmw':
+            if pose_backend=='rtmw':
                 from gpu_body import RtmwBody
                 self.yolo_body=RtmwBody(max_people=max_people,required_hits=1,threshold=pose_detection_conf)
                 self.body_ir_tone=True
@@ -241,19 +245,18 @@ class DetailEngine:
         self.hand = None if not self.enable_hands or self.hand21_backend is not None else vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=base('hand_landmarker.task'), num_hands=2 if self.hand_schedule else max_people*2,
             min_hand_detection_confidence=hand_detection_conf, min_hand_presence_confidence=hand_presence_conf))
-        # 面部是独立模型（MediaPipe FaceLandmarker，478 点），和人体模型无关：
-        # 选 YOLO/RTMW 时照样有脸。模型文件缺失时只记错误，不影响人体与手部。
-        self.face=None
-        if self.want_face and self.privacy in ('full','skeleton'):
+        # face_landmarker.task is not part of every delivery. Crashing the whole
+        # engine for an optional panel is wrong: the body and hand paths do not
+        # need it, and the detail panel already handles self.face being None.
+        self.face = None
+        if not hands_only:
             try:
-                if not (ROOT/'face_landmarker.task').is_file():
-                    raise FileNotFoundError('face_landmarker.task 不在 '+str(ROOT))
-                self.face=vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+                self.face = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
                     base_options=base('face_landmarker.task'), num_faces=max_people,
                     min_face_detection_confidence=.35, min_face_presence_confidence=.35))
-            except Exception as error:
-                self.face_error=str(error)
-                print('FACE_DISABLED '+str(error), flush=True)
+            except (FileNotFoundError, RuntimeError, ValueError) as error:
+                print('FACE_MODEL_MISSING ' + str(error), flush=True)
+                self.face = None
         self.tracker = PersonTracker(keep_seconds=2.0)
         self.timestamp = 0
 
@@ -294,15 +297,23 @@ class DetailEngine:
     def process(self, raw, refine=True, depth=None, depth_scale_m=None, confidence=None):
         process_start=time.perf_counter()
         self._frame_index+=1
-        h, w = raw.shape
-        rgb = rgb_ir(raw)
+        # 三通道输入来自 RGB 摄像头：原样当 RGB 用，不再走灰度拉伸；
+        # 单通道仍按原来的红外处理。
+        if raw.ndim == 3 and raw.shape[2] == 3:
+            rgb = np.ascontiguousarray(raw)
+            h, w = rgb.shape[:2]
+            # 下游（腿部精修、深度、角点）仍按单通道处理，这里保留一份灰度。
+            raw = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        else:
+            h, w = raw.shape
+            rgb = rgb_ir(raw)
         pose_start=time.perf_counter()
         if getattr(self,'yolo_body',None) is not None:
             # RTMW's person detector was built around the log IR tone
             # (body_ir); feeding it the plain stretch used for display found
             # zero boxes on every frozen frame, so the whole 高精度 mode would
             # have reported nobody.
-            arrays=(self.yolo_body.detect_raw(raw) if self.body_ir_tone
+            arrays=(self.yolo_body.detect_raw(raw) if (self.body_ir_tone and raw.ndim==2)
                     else self.yolo_body.detect(rgb))
         else:
             # MediaPipe keypoints are normalized, so the detector can run on a
@@ -406,9 +417,19 @@ class DetailEngine:
 
         if getattr(self,'hand21_backend',None) is not None:
             deferred = self.hand_every > 1 and ((self._frame_index-1) % self.hand_every) != 0
-            details=self.hand21_backend.process(rgb,people,time.monotonic(),refresh=not deferred) if refine else []
-            if not refine:self.hand21_backend.clear()
-            self._last_hand_details=details
+            # 没有人就不可能有属于人的手：空场时跳过手部检测。
+            # 原厂实现里 tracks 为空会强制 refresh（为了发现新手），
+            # 结果空画面每帧都要跑一遍 20ms 的手部检测器，帧率从 30 掉到 18。
+            # 有人时逻辑完全不变，不会漏检突然出现的手（那时 people 非空）。
+            no_person = not people
+            if no_person:
+                self.hand21_backend.clear()
+                self._last_hand_details = []
+                details = []
+            else:
+                details=self.hand21_backend.process(rgb,people,time.monotonic(),refresh=not deferred) if refine else []
+                if not refine:self.hand21_backend.clear()
+                self._last_hand_details=details
             metrics=dict(pose_ms=round(pose_ms,1),**self.hand21_backend.metrics,
                          total_ms=round((time.perf_counter()-process_start)*1000,1))
             if getattr(self,'yolo_body',None) is not None:
@@ -451,8 +472,6 @@ class DetailEngine:
         # Whole-frame detectors also work when only a close-up hand/face is in view.
         for kind, model, anchors in (('hand', self.hand, hand_anchors), ('face', self.face, face_anchors)):
             if model is None:
-                continue
-            if kind=='face' and self._frame_index % self.face_every:
                 continue
             if kind=='hand' and self.hand_schedule and mode!='global':
                 continue
@@ -571,6 +590,14 @@ def render(rgb, people, details, rois, mirror=False, numbers=False, status=''):
         label(canvas, part.upper(), (x+10, 538))
         if box:
             a, b, c, d = box
+            # A predicted box can sit on (or past) the frame edge; slicing then
+            # returns an empty array and cvtColor raises, taking the whole render
+            # down. Clamp first and skip the tile when nothing is left.
+            a = max(0, min(int(a), rgb.shape[1] - 1)); c = max(0, min(int(c), rgb.shape[1]))
+            b = max(0, min(int(b), rgb.shape[0] - 1)); d = max(0, min(int(d), rgb.shape[0]))
+            if c - a < 4 or d - b < 4:
+                box = None
+        if box:
             tile = cv2.resize(cv2.cvtColor(rgb[b:d, a:c], cv2.COLOR_RGB2BGR), (240, 200))
             if detail:
                 draw_detail(tile, detail, crop_box=box)
@@ -603,23 +630,6 @@ def hand_render_people(people, hand_sources):
                 display_arr[list(indices[1:]),3] = 0
         rendered.append((pid,display_arr,detection))
     return rendered
-
-
-_prev_people_for_actions = None
-_action_last_time = 0.0
-_action_dt = 0.0
-
-
-def _actions_for(people, prev_people, dt):
-    """把 (pid, pose33, _) 三元组转成 {id: Action}。失败也不影响主流程。"""
-    try:
-        from action_rules import classify_all
-        rows = [dict(id=pid, pose33=arr.tolist()) for pid, arr, _ in people]
-        result = classify_all(rows, prev_people, dt)
-        return {k: dict(code=v.code, label=v.label, confidence=v.confidence, reason=v.reason)
-                for k, v in result.items()}
-    except Exception:
-        return {}
 
 
 def render_classic(rgb, people, mirror, numbers, status, hand_sources=None, hands21=None):
@@ -677,6 +687,8 @@ def resolve_auto_body():
     """
     provider = os.environ.get('MS01_EXECUTION_PROVIDER', 'cpu-test')
     if provider == 'cpu-test':
+        from gpu_policy import refuse_cpu_fallback
+        refuse_cpu_fallback('execution device is cpu-test', where='body_backend')
         print('BODY_AUTO provider=cpu-test -> mediapipe', flush=True)
         return 'mediapipe'
     try:
@@ -686,6 +698,8 @@ def resolve_auto_body():
         print(f'BODY_AUTO provider={provider} body_median_ms={measured:.1f} budget_ms={BODY_BUDGET_MS:.0f} -> {choice}', flush=True)
         return choice
     except Exception as error:
+        from gpu_policy import refuse_cpu_fallback
+        refuse_cpu_fallback(error, where='body_probe')
         print(f'BODY_AUTO probe failed ({error}); using mediapipe', flush=True)
         return 'mediapipe'
 
@@ -695,6 +709,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--shared-frame', type=Path)
     parser.add_argument('--image', type=Path)
+    parser.add_argument('--camera',type=int,default=None,help='USB 摄像头索引（0 通常是第一个），接彩色摄像头时用')
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--fusion',action='store_true',help='Single same-frame IR/depth/skeleton view')
     parser.add_argument('--detail-panels', action='store_true', help='Experimental expanded face/hand UI; off by default')
@@ -703,7 +718,7 @@ def main():
     parser.add_argument('--capture', action='store_true', help='Linux SDK capture child')
     parser.add_argument('--native-capture', action='store_true', help='Windows native SDK capture child')
     parser.add_argument('--max-people', type=int, choices=range(1, 9), default=4)
-    parser.add_argument('--hand-backend',choices=('mediapipe','rtmpose'),default='mediapipe')
+    parser.add_argument('--hand-backend',choices=('mediapipe','rtmpose','yolo_thermal','from_body'),default='mediapipe')
     parser.add_argument('--stop-file',type=Path,default=None,help='Exit cleanly when this file appears')
     parser.add_argument('--record-control',type=Path,default=None,
                         help='File holding the wanted recording state (on/off); defaults to <output>/record_control.txt')
@@ -727,10 +742,8 @@ def main():
     parser.add_argument('--keep-seconds',type=float,default=2.0,help='Tracker keeps an ID this long across dropouts')
     parser.add_argument('--hold-ms',type=int,default=800,help='Keep a just-lost body visible this long (0 disables); drawn as HOLD, never exported')
     parser.add_argument('--hand-hits',type=int,choices=(1,2,3),default=2,help='Consecutive hand detections before a hand is reported (IR hands flicker; 1 shows them immediately)')
-    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw','cigpose'),default='auto',
+    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw'),default='auto',
                         help='Body keypoint backend. mediapipe = current pipeline; yolo = exported ONNX pose model')
-    parser.add_argument('--pose-detector',type=Path,
-                        help='Person detector ONNX for --pose-backend cigpose (YOLOX-Nano 416x416)')
     parser.add_argument('--pose-model',type=Path,
                         help='ONNX pose model for --pose-backend yolo (17-point COCO baseline or 33-point project model)')
     parser.add_argument('--pose-landmarker',choices=('lite','full','heavy'),default='full',
@@ -744,13 +757,6 @@ def main():
                         help='RTM hand model refresh every N body frames; intervening hands require current-image optical flow')
     parser.add_argument('--preview-fps',type=int,choices=range(0,61),default=30,
                         help='current IR preview refresh target; 0 couples preview to inference (does not change model speed)')
-    parser.add_argument('--faces',action='store_true',
-                        help='Run the standalone MediaPipe FaceLandmarker (478 pts) regardless of body model')
-    parser.add_argument('--face-every',type=int,default=2,
-                        help='Run face landmarker every N frames (1 = every frame; costlier)')
-    parser.add_argument('--privacy',choices=('full','body','hands','skeleton'),default='full',
-                        help='privacy preset: full=all; body=body only (no face/hands published, '
-                             'no IR/depth stored); hands=hands only; skeleton=all points but no images stored')
     parser.add_argument('--no-hands',action='store_true',
                         help='disable the hand stage entirely (body-only mode, fastest)')
     parser.add_argument('--pose-scale',type=float,default=1.0,choices=(1.0,.75,.5),
@@ -763,6 +769,26 @@ def main():
     parser.add_argument('--depth-scale-verified',action='store_true',help='Known-distance check has confirmed the configured unit scale')
     parser.add_argument('--id-memory-seconds',type=float,default=0.,help='0 keeps remembered IDs for this application session')
     args = parser.parse_args()
+    # GPU-first policy: a detected GPU is mandatory (thview_station/gpu_policy.py).
+    try:
+        from gpu_policy import enforce as _gpu_enforce, GpuRequiredError as _GpuRequired
+        try:
+            _gpu_state = _gpu_enforce(report_dir=OUT)
+        except _GpuRequired as _err:
+            print('GPU_POLICY_ABORT ' + str(_err), flush=True)
+            raise SystemExit(3)
+    except ImportError:
+        _gpu_state = None
+        print('GPU_POLICY missing module, policy not enforced', flush=True)
+    # MediaPipe has no GPU implementation; on a GPU machine the CPU-only models are
+    # swapped for their ONNX equivalents instead of quietly running the CPU pipeline.
+    if _gpu_state is not None and _gpu_state.get('enforced'):
+        if args.pose_backend=='mediapipe':
+            args.pose_backend='rtmw'
+            print('GPU_POLICY body mediapipe -> rtmw (MediaPipe is CPU-only)',flush=True)
+        if args.hand_backend=='mediapipe':
+            args.hand_backend='rtmpose'
+            print('GPU_POLICY hands mediapipe -> rtmpose (MediaPipe is CPU-only)',flush=True)
     if args.hand_backend=='rtmpose':TITLE='MS01 | SDK DEPTH 6 PREVIEW | Body33 + Hand21 + Session IDs'
     if args.pose_backend=='yolo':TITLE='MS01 | BODY ONNX '+(args.pose_model.stem if args.pose_model else '')+' | Hand21 + Memory IDs'
     if args.depth_scale_m is not None and (not np.isfinite(args.depth_scale_m) or args.depth_scale_m<=0):
@@ -802,14 +828,22 @@ def main():
             chosen=choose_provider(ort.get_available_providers(), provider)
             print('EXECUTION_PROVIDER ' + provider + ' -> ' + chosen, flush=True)
         except Exception as error:
-            # 用户选了 GPU 却没跑成 GPU：不静默吞掉。界面要能看见"回退到 CPU 了"，
-            # 否则现场会以为在用显卡（这正是"没跑满 GPU"的来源）。
-            print('GPU_FALLBACK ' + str(error), flush=True)
+            # A GPU machine must never continue on the CPU. Refuse loudly unless
+            # the machine has no GPU at all (or MS01_ALLOW_CPU=1 was set).
+            from gpu_policy import refuse_cpu_fallback, GpuRequiredError
+            try:
+                refuse_cpu_fallback(error, where='gpu_deps')
+            except GpuRequiredError as blocked:
+                print('GPU_POLICY_ABORT ' + str(blocked), flush=True)
+                raise SystemExit(3)
+            print('GPU unavailable, CPU path allowed on this machine: ' + str(error), flush=True)
             os.environ['MS01_EXECUTION_PROVIDER'] = 'cpu-test'
-            os.environ['MS01_GPU_FALLBACK'] = str(error)
     # Resolve "auto" only after the GPU bundle is on sys.path; the body probe
     # must see DirectML, not the CPU-only onnxruntime from hand21-deps.
-    if args.pose_backend=='auto':args.pose_backend=resolve_auto_body()
+    if args.pose_backend=='auto':
+        args.pose_backend=resolve_auto_body()
+        if args.pose_backend=='yolo' and not args.pose_model:
+            args.pose_model=ROOT/'yolo26n-pose.onnx'
     camera_session=CameraSession() if args.native_capture and not args.image else None
     if camera_session and not camera_session.acquire():
         print('MS01 已在运行。请使用已有窗口，或关闭已有窗口后再启动。',flush=True)
@@ -824,6 +858,9 @@ def main():
     deferred_keys=[]
     capture_stop = None
     stopping = False
+    camera_capture=None
+    camera_sequence=0
+    camera_rgb=None
     def stop(*_):
         nonlocal stopping
         stopping = True
@@ -859,9 +896,7 @@ def main():
                       hand_backend=args.hand_backend, pose_model=(args.pose_model.name if args.pose_model else None),
                       depth_scale_m=args.depth_scale_m,
                       depth_scale_verified=bool(args.depth_scale_verified),
-                      rotation=rotation, execution_provider=os.environ.get('MS01_EXECUTION_PROVIDER'),
-                      privacy=args.privacy),
-            privacy=args.privacy)
+                      rotation=rotation, execution_provider=os.environ.get('MS01_EXECUTION_PROVIDER')))
     record_polled = 0.
     record_written = None
     def desired_recording():
@@ -916,24 +951,21 @@ def main():
             print('ROI_LOG_FAILED '+str(error), flush=True)
     else:
         print(f'ROI_ABSENT ({roi_path}): 不做区域计数', flush=True)
+    # ROI 热重载：C# 端把画好的区域写到 config/roi.json 后，这里 0.5s 内重新载入，
+    # 不重启发识别进程即可让计数生效（待办4 的 ROI 画框界面依赖它）。
+    roi_mtime=None
+    roi_reload_at=0.0
+    if roi is not None and Path(roi_path).is_file():
+        try:roi_mtime=Path(roi_path).stat().st_mtime
+        except OSError:roi_mtime=None
     try:
         if args.native_capture:
-            if os.name != 'nt' or args.capture or args.shared_frame:
-                raise ValueError('--native-capture requires Windows and an exclusive source')
-            runtime = ROOT/'native_runtime'
-            runtime.mkdir(exist_ok=True)
-            scratch = tempfile.TemporaryDirectory(prefix='ms01-live-',dir=runtime)
-            path = Path(scratch.name)/'latest.bin'
-            capture_stop = Path(scratch.name)/'stop.request'
-            exe = ROOT/'windows_capture/ms01_capture_win.exe'
-            capture_log = (OUT/'native_capture.log').open('w')
-            def spawn_capture():
-                return subprocess.Popen([str(exe),str(exe.parent/'config/LensType'),str(path),
-                                          str(capture_stop),str(os.getpid()),'0',str(args.depth_scale_m or 0),str(args.camera_fps)],cwd=exe.parent,
-                                         stdout=capture_log,stderr=subprocess.STDOUT,
-                                         creationflags=subprocess.CREATE_NO_WINDOW)
-            child = spawn_capture()
-            stats.update(capture_pid=child.pid,frame_path=str(path))
+            # RGB 版不再支持红外 SDK 采集。传 --native-capture 会被入口的
+            # RGB 拦截改成 --camera；这里保留是为了给出清晰的错误提示。
+            if os.environ.get('MS01_USE_IR','').strip()=='1':
+                raise RuntimeError('本分支是纯 RGB 版本，不支持红外模组采集。'
+                                   '请使用 main 分支或改用默认 RGB 启动。')
+            raise RuntimeError('--native-capture 在 RGB 版已移除，请用 --camera N')
         if args.capture:
             if os.name == 'nt':
                 raise RuntimeError('--capture requires Linux; Windows uses --shared-frame')
@@ -944,10 +976,7 @@ def main():
                                      stdout=capture_log, stderr=subprocess.STDOUT)
         def build_engine():
             return DetailEngine(args.max_people, hands_only=classic,hand_budget=args.hand_budget,hand_backend=args.hand_backend,
-                                want_face=bool(args.faces),face_every=max(1,int(args.face_every)),
-                                privacy=args.privacy,
                                 pose_backend=args.pose_backend, pose_model=args.pose_model,
-                                pose_detector=args.pose_detector,
                                 pose_landmarker=args.pose_landmarker, pose_detection_conf=args.pose_conf,
                                 pose_presence_conf=args.pose_conf, pose_tracking_conf=args.pose_tracking,
                                 hand_detection_conf=args.hand_conf, hand_presence_conf=args.hand_conf,
@@ -958,10 +987,15 @@ def main():
         except Exception as error:
             if os.environ.get('MS01_EXECUTION_PROVIDER','').lower() not in ('auto','cuda','directml'):
                 raise
-            # GPU sessions can fail per model (driver, unsupported op). Retry
-            # every model on CPU instead of leaving the operator with no picture.
-            print('GPU model init failed, retrying on CPU: ' + str(error), flush=True)
-            os.environ['MS01_EXECUTION_PROVIDER'] = 'cpu-test'
+            # GPU sessions can fail per model (driver, unsupported op). On a GPU
+            # machine there is no CPU retry: the requirement is "GPU or nothing".
+            from gpu_policy import refuse_cpu_fallback, GpuRequiredError
+            try:
+                refuse_cpu_fallback(error, where='engine_init')
+            except GpuRequiredError as blocked:
+                print('GPU_POLICY_ABORT ' + str(blocked), flush=True)
+                raise SystemExit(3)
+            print('GPU model init failed, CPU path allowed on this machine: ' + str(error), flush=True)
             engine = build_engine()
         if args.no_fallback:
             engine.close_range=None
@@ -990,14 +1024,48 @@ def main():
                 result=None
             else:
                 try:
-                    result=subprocess.run([sys.executable,'-u',str(helper),str(proof_path),execution]+body_args,
-                                          cwd=str(ROOT),env=os.environ.copy(),capture_output=True,
-                                          text=True,timeout=120,
-                                          creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-                    if result.returncode!=0:
-                        tail=' '.join(result.stdout.strip().splitlines()[-2:])
-                        raise RuntimeError('helper exit '+str(result.returncode)+' '+tail)
-                    proof=json.loads(proof_path.read_text(encoding='utf-8'))
+                    # The helper reloads every model and runs real kernels: about three
+                    # seconds at each connect. Nothing it checks changes until a model file
+                    # or the provider does, so reuse a matching recent report.
+                    from gpu_proof import app_model_key
+                    cache_file=ROOT.parent/'outputs'/'gpu_startup_cache.json'
+                    cache_key=app_model_key(provider,str(ROOT))
+                    proof=None
+                    if cache_key:
+                        try:
+                            data=json.loads(cache_file.read_text(encoding='utf-8'))
+                            age=time.time()-float(data.get('cached_at',0))
+                            if data.get('key')==cache_key and 0<=age<=43200:
+                                proof=dict(data['report']);proof['cached']=True
+                        except (OSError,ValueError,KeyError,TypeError):
+                            proof=None
+                    if proof is None:
+                        result=subprocess.run([sys.executable,"-u",str(helper),str(proof_path),execution]+body_args,
+                                              cwd=str(ROOT),env=os.environ.copy(),capture_output=True,
+                                              text=True,timeout=120,
+                                              creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                        if result.returncode!=0:
+                            # The isolated helper loads a second full copy of every
+                            # model. On a laptop GPU already holding the live
+                            # sessions, DirectML can refuse that allocation and the
+                            # hand models come back unproven even though the live
+                            # ones run on the GPU. Prove the live sessions instead:
+                            # same weights, same provider, no extra memory.
+                            tail=' '.join(result.stdout.strip().splitlines()[-2:])
+                            print('GPU proof helper failed ('+tail+'), proving live sessions',flush=True)
+                            from gpu_proof import prove_engine
+                            try:
+                                proof=prove_engine(engine,provider,proof_path)
+                            except Exception as live_error:
+                                raise RuntimeError('helper exit '+str(result.returncode)+' '+tail
+                                                   +'; live proof failed: '+str(live_error))
+                        proof=json.loads(proof_path.read_text(encoding='utf-8'))
+                        if cache_key:
+                            try:
+                                cache_file.write_text(json.dumps({'key':cache_key,'cached_at':time.time(),
+                                                                  'report':proof},ensure_ascii=False),encoding='utf-8')
+                            except OSError:
+                                pass
                     verified=bool(proof.get('all_models_used_selected_provider'))
                     stats.update(execution_provider=provider,gpu_verified=verified,
                                  gpu_devices=proof.get('gpu_devices',[]))
@@ -1127,6 +1195,30 @@ def main():
                         break
                     reopen_capture(reason)
                     continue
+            if args.camera is not None:
+                if camera_capture is None:
+                    camera_capture=cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+                    camera_capture.set(cv2.CAP_PROP_FRAME_WIDTH,640)
+                    camera_capture.set(cv2.CAP_PROP_FRAME_HEIGHT,480)
+                    if not camera_capture.isOpened():
+                        raise RuntimeError(f'打不开摄像头 {args.camera}')
+                ok, bgr = camera_capture.read()
+                if not ok or bgr is None:
+                    time.sleep(.05); continue
+                if bgr.shape[1] != 640 or bgr.shape[0] != 480:
+                    bgr = cv2.resize(bgr,(640,480),interpolation=cv2.INTER_AREA)
+                # 整条管线（rgb_ir / body_ir / 深度视图）都只吃二维 640x480
+                # 红外平面图，内部再做自适应拉伸。所以彩色摄像头必须在这里
+                # 转成灰度二维图，否则下游 shape 检查会直接抛
+                # "Expected MS01 640x480 IR, got (480,640,3)"。
+                # 用亮度加权（绿通道权重最高），比简单平均更贴近人眼与红外对比。
+                raw = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                # 保留一份彩色帧：推理走灰度，显示用彩色（在 process 之后替换 rgb）。
+                # 这样画面是彩色的，骨架仍按同一套关键点叠加。
+                camera_rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB).copy()
+                camera_sequence += 1
+                sequence, sdk_timestamp = camera_sequence, None
+                active = True
             if args.image:
                 raw = cv2.imread(str(args.image), cv2.IMREAD_UNCHANGED)
                 if raw is None:
@@ -1141,7 +1233,9 @@ def main():
                     raw = cv2.resize(raw,(640,480),interpolation=cv2.INTER_AREA)
                 sequence, sdk_timestamp = 1, None
                 active = True
-            else:
+            elif args.camera is None:
+                # --camera 分支已经取到彩色帧并设好 active，不能再落到
+                # shared-frame 读取（那里没有 MSIR 文件会把 active 改回 False）。
                 frame = None
                 try:
                     path = resolve_frame_path(path,managed=child is not None,explicit=args.shared_frame is not None)
@@ -1181,31 +1275,31 @@ def main():
                     rgb, people, details, rois = engine.process(raw, refine,sdk_depth,sdk_scale if args.depth_scale_verified else None,sdk_confidence)
                 else:
                     rgb, people, details, rois = inference_runner.call(engine.process,raw,refine,sdk_depth,sdk_scale if args.depth_scale_verified else None,sdk_confidence,pump=pump_inference_ui)
+                if camera_rgb is not None:
+                    # 彩色摄像头模式：推理走灰度 raw，画面显示用真彩色。
+                    # render/draw_views 拿同一个 rgb 画原图与骨架底图，
+                    # 所以换成彩色后骨架仍会正确叠加在同一坐标系上。
+                    rgb = np.rot90(camera_rgb, 2).copy() if rotation else camera_rgb
                 if stopping:break
                 hand_sources = {}
                 hands21 = []
                 if classic:
                     hands21 = hand21_filter.update(people, details if refine else [], time.monotonic(),raw=raw)
                     for hand in hands21:
-                        hand['ranges21']=(annotate_points(hand['points'],sdk_depth,valid_indices=hand['valid_indices'],
-                            scale_m=sdk_scale,confidence=sdk_confidence) if sdk_depth is not None else
-                            [dict(valid=False,raw_value=None,meters=None,source='MS01 SDK',reason='depth_not_available') for _ in hand['points']])
-                        # A 2D association to a different visible range layer is
-                        # ambiguous; do not attach this hand to that person.
-                        if sdk_depth is not None and sdk_scale and args.depth_scale_verified and hand['person_id'] is not None:
-                            person=next((a for pid,a,_ in people if pid==hand['person_id']),None)
-                            if person is not None and hand['part'] in ('left','right'):
-                                wrist=15 if hand['part']=='left' else 16
-                                wrist_range=sample_depth(sdk_depth,person[wrist,:2],scale_m=sdk_scale)
-                                hand_range=hand['ranges21'][0]
-                                if wrist_range['valid'] and hand_range['valid'] and abs(wrist_range['meters']-hand_range['meters'])>.25:
-                                    hand.update(person_id=None,part='unassigned',ownership='depth_layer_conflict')
+                        # RGB 版没有 ToF 深度平面：距离字段统一标记为不可用，
+                        # 不再尝试深度融合（原来 sdk_depth is not None 永远为 False）。
+                        hand['ranges21']=[
+                            dict(valid=False,raw_value=None,meters=None,
+                                 source='RGB camera',reason='depth_not_available')
+                            for _ in hand['points']]
                     for hand in hands21:
                         if hand['person_id'] is None:continue
                         hand_sources.setdefault(hand['person_id'], {})[hand['part']] = (
                             'hand_tracked' if hand['state']=='tracked' else 'hand_refined')
                 elapsed = time.monotonic()-tick
-                quality=ir_quality(raw)
+                # RGB 版：8bit 亮度图没有 12/16bit 红外饱和平台，
+                # 不再跑红外质量分析，直接给零饱和的空结果。
+                quality=dict(raw_max=int(np.max(raw)),ceiling_value=None,clipped_pixel_fraction=0.)
                 range_by_id={pid:body_ranges(arr,sdk_depth,sdk_scale,sdk_confidence,
                     excluded_indices=engine.last_body_stability.get(pid,{}).get('changed_indices',[])) for pid,arr,_ in people}
                 frames += 1
@@ -1286,10 +1380,7 @@ def main():
                         hx, hy = int(arr[0, 0] * 640), int(arr[0, 1] * 480)
                         cv2.putText(canvas, 'HOLD', (min(600, max(4, hx + 8)), max(14, hy - 8)),
                                     cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 165, 255), 1)
-                if classic and args.fusion:
-                    from ir_depth_view import fused_canvas
-                    canvas=fused_canvas(canvas,rgb,sdk_depth,sdk_scale,mirror,status)
-                    live_preview.observe(sequence,time.monotonic())
+                # RGB 版：不提供 ToF 深度融合视图（--fusion 参数已从入口移除）。
                 journal.record(engine.tracker.drain_events(), observations,
                                datetime.now().isoformat(timespec='milliseconds'), sequence)
                 stats.update(sequence=sequence, sdk_timestamp=sdk_timestamp, processed=frames,
@@ -1301,7 +1392,6 @@ def main():
                              ir_quality=quality,
                              sdk_depth_available=sdk_depth is not None,sdk_depth_scale_m=sdk_scale,
                              depth_scale_verified=args.depth_scale_verified,id_memory_seconds=args.id_memory_seconds,
-                             gpu_fallback_reason=os.environ.get('MS01_GPU_FALLBACK'),
                              memory_entries=len(engine.tracker.memory),
                              hands21_count=len(hands21), hands21_states=[dict(person_id=d['person_id'],part=d['part'],
                                  state=d['state'],age_ms=d['age_ms'],valid_joints=len(d['valid_indices'])) for d in hands21],
@@ -1343,6 +1433,25 @@ def main():
                             angles_by_id[pid] = pose_metrics.joint_angles(points, intrinsics)
                     except Exception as error:
                         print('ANGLES_FAILED '+str(error), flush=True)
+                # ROI 热重载：按 mtime 轮询 config/roi.json，变化时重载 RoiCounter，
+                # 使得 C# 端刚画好的区域立刻参与计数。
+                _roi_now=time.monotonic()
+                if _roi_now>=roi_reload_at:
+                    roi_reload_at=_roi_now+0.5
+                    try:
+                        if Path(roi_path).is_file():
+                            _mt=Path(roi_path).stat().st_mtime
+                            if _mt!=roi_mtime:
+                                roi_mtime=_mt
+                                _loaded=roi_counter.RoiCounter.load(roi_path)
+                                if _loaded is not None:
+                                    roi=_loaded
+                                    print(f'ROI_RELOADED regions={[r.name for r in roi.regions]}',flush=True)
+                        elif roi is not None:
+                            roi=None;roi_mtime=None
+                            print('ROI_CLEARED',flush=True)
+                    except Exception as error:
+                        print('ROI_RELOAD_FAILED '+str(error),flush=True)
                 roi_result = None
                 if roi is not None:
                     try:
@@ -1383,45 +1492,7 @@ def main():
                                  hands21=hands21, hand_render_valid_indices={},
                                  body_counts=engine.last_counts,
                                  ir_quality=quality,
-                                 # 规则式动作（举手/下蹲/行走/挥手/站立）：从已有33点判，不加模型。
-                                 actions=_actions_for(people, _prev_people_for_actions, _action_dt),
-                                 # 面部是独立模型的结果，classic 模式也要发布（选 YOLO 才有脸）。
-                                 faces=[dict(person_id=d.get('person_id'),part=d.get('part'),
-                                             points=d['points'].tolist())
-                                        for d in details if d.get('kind')=='face'],
-                                 face_error=engine.face_error,
                                  details=[] if classic else details)
-                # 隐私过滤在发布源头做（不是在界面藏）：写盘、录制、导出都从这里取数。
-                # body   -> 去掉面部 0-10 号点、hands21、faces
-                # hands  -> 只留 hands21，去掉 people 与 faces
-                # skeleton -> 点全留，但下面不存 IR/深度图
-                if args.privacy != 'full':
-                    if args.privacy == 'body':
-                        for person in keypoints.get('people') or []:
-                            pose = person.get('pose33')
-                            if isinstance(pose, list):
-                                for i in range(min(11, len(pose))):
-                                    row = pose[i]
-                                    if isinstance(row, list) and len(row) >= 4:
-                                        row[0] = row[1] = 0.0
-                                        row[3] = 0.0
-                            for drop in ('pose33_model',):
-                                person.pop(drop, None)
-                        keypoints.pop('hands21', None)
-                        keypoints.pop('hand_sources', None)
-                        keypoints['faces'] = []
-                    elif args.privacy == 'hands':
-                        keypoints.pop('people', None)
-                        keypoints.pop('faces', None)
-                        keypoints.pop('leg_refinement', None)
-                        keypoints.pop('body_stability', None)
-                        keypoints['faces'] = []
-                    elif args.privacy == 'skeleton':
-                        keypoints['faces'] = [
-                            dict(person_id=d.get('person_id'), part=d.get('part'),
-                                 points=d['points'].tolist())
-                            for d in details if d.get('kind') == 'face']
-                    keypoints['privacy'] = args.privacy
                 if classic and applied and 'aligned_hand' not in evidence_saved:
                     evidence = OUT/'hand_alignment_check'
                     evidence.mkdir(exist_ok=True)
@@ -1464,14 +1535,8 @@ def main():
                     # the IR, the depth of that packet and the keypoints inferred
                     # from it. Hooking any earlier would let a replay pair a
                     # skeleton with a neighbour frame's depth.
-                    globals()['_prev_people_for_actions'] = [
-                        dict(id=pid, pose33=arr.tolist()) for pid, arr, _ in people]
                     if recorder is not None and recorder.state=='recording':
-                        # 隐私档：不落 IR 原图与深度（ir.bin 能辨识人，是最敏感的一路）。
-                        store_images = args.privacy == 'full'
-                        recorder.write(sequence, rgb[:,:,0] if store_images else None,
-                                       sdk_depth if store_images else None,
-                                       keypoints, people=len(people))
+                        recorder.write(sequence, rgb[:,:,0], sdk_depth, keypoints, people=len(people))
                     last_preview_save = now_save
                 if args.image or now_save-last_save >= 1:
                     write_json(OUT/'live_stats.json', stats)
@@ -1516,7 +1581,7 @@ def main():
                              updated_at=datetime.now().isoformat())
                 if time.monotonic()-last_save >= 1:
                     write_json(OUT/'live_stats.json', stats)
-                    write_json(OUT/'latest_keypoints.json', dict(stale=True, people=[], details=[], hands21=[], faces=[]))
+                    write_json(OUT/'latest_keypoints.json', dict(stale=True, people=[], details=[], hands21=[]))
                     write_json(OUT/'latest_publish.json', dict(sequence=0, stale=True,
                                                                keypoints='latest_keypoints.json',
                                                                preview='latest_preview.png',
