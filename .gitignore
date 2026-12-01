@@ -1,0 +1,34 @@
+# 运行时与依赖（体积大，不入库）
+runtime/
+app/
+gpu-deps/
+outputs/
+*.exe
+*.dll
+*.pyd
+
+# 模型权重
+*.pt
+*.onnx
+*.engine
+*.pth
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 编辑器与临时
+.vscode/
+.idea/
+*.log
+*.tmp
+~$*
+.DS_Store
+Thumbs.db
+
+# 备份文件
+*.bak
+*.bak_*
+*.old.html
