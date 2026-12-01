@@ -18,10 +18,23 @@
     this.baseDepth = null;
     this.feetBase = null;
     this.smoothStance = [0, 0, 0];
+    // 三分区：画面和球桌都切成左/中/右三段，站在哪段球拍就落在哪段。
+    // 连续映射时人一晃球拍就飘，分区后只有明确跨步才换区，手感稳得多。
+    this.zone = 1;
+    this.zoneX = 0;
+    this.lastRel = 0;
   }
+
+  // 三个分区中心（米）。球桌半宽 0.7625，取三分点，保证球拍始终在台面覆盖范围内。
+  var ZONE_X = [-0.51, 0, 0.51];
+  var ZONE_ENTER = 0.42;   // 跨出 0.42 个肩宽才换区
+  var ZONE_BACK = 0.26;    // 回到 0.26 以内才回中（滞回，防抖）
+  var ZONE_LIMIT = 0.86;   // 横向硬边界：略大于桌半宽，够着边线就停
+  var DEPTH_DEAD = 0.05;   // 前后死区：这么点深度变化当没动
 
   BodyTracker.prototype.reset = function () {
     this.baseTorso = null; this.baseDepth = null; this.feetBase = null; this.smoothStance = [0, 0, 0];
+    this.zone = 1; this.zoneX = 0; this.lastRel = 0;
   };
 
   function conf(pose, i) { return pose[i] && pose[i][2] > 0.15; }
@@ -101,11 +114,35 @@
       ? (dH - baseFeet.depth) * (baseFeet.depth > 20 ? 0.001 : 1)
       : (baseFeet.shoulder / sw - 1) * 1.4;
     var delta = [hc[0] - baseFeet.x, 0];
+    var rel = delta[0] / Math.max(0.05, baseFeet.shoulder);
+    this.lastRel = rel;
+
+    // 横向：三分区 + 滞回。只认"明确跨了一步"，不认站着晃。
+    if (this.zone === 1) {
+      if (rel < -ZONE_ENTER) this.zone = 0;
+      else if (rel > ZONE_ENTER) this.zone = 2;
+    } else if (this.zone === 0) {
+      if (rel > ZONE_ENTER) this.zone = 2;
+      else if (rel > -ZONE_BACK) this.zone = 1;
+    } else {
+      if (rel < -ZONE_ENTER) this.zone = 0;
+      else if (rel < ZONE_BACK) this.zone = 1;
+    }
+    if (this.zoneX === 0 && this.zone === 1 && !this.zoneInit) {
+      this.zoneInit = true;         // 首次落在中区，直接对齐，不做过渡
+    }
+    this.zoneX += (ZONE_X[this.zone] - this.zoneX) * 0.30;
+
+    // 纵向：先扣死区再降增益，原来 1.85 倍太灵敏，稍微一倾就冲到台前。
+    var dm = Math.abs(depthMove) < DEPTH_DEAD ? 0 : depthMove;
+    var zTarget = NS.court.HOME + dm * 0.85 - leanForward * 0.06;
+
     return {
       locomotion: {
-        x: V.clamp(delta[0] / baseFeet.shoulder * 1.38, -1.60, 1.60),
-        z: V.clamp(NS.court.HOME + depthMove * 1.85 - leanForward * .10, 1.12, 3.16),
-        depth: depthMove, imageDelta: delta
+        x: V.clamp(this.zoneX, -ZONE_LIMIT, ZONE_LIMIT),
+        z: V.clamp(zTarget, 1.30, 2.52),
+        depth: depthMove, imageDelta: delta,
+        zone: this.zone, zoneRel: rel
       },
       ok: true, leanX: leanX, leanForward: leanForward,
       weightShift: (p[C.L_HIP][0] - p[C.R_HIP][0]) / sw,

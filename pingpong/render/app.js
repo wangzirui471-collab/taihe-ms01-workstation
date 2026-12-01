@@ -12,7 +12,9 @@
   } catch (_) {}
   var pipe = new PP.pipeline.Pipeline({match:match,part:playerHand});
   var mock = new PP.source.MockSource({ hz: 60 });
-  var input = { mode: 'keyboard', hand: playerHand, move: [0, 0], stance: null, assist: true, autoServe:true, servePicking:false };
+  // 默认全部手动：自动发球会在 0.7 秒内把球发出去，用户按空格永远抢不到；
+  // 自动接球要求"身体到位"，相机看不到人时站位不动，等于永远接不到。
+  var input = { mode: 'keyboard', hand: playerHand, move: [0, 0], stance: null, assist: false, autoServe: false, servePicking: false };
   var players = { fan:'樊振东', ma:'马龙' };
   var opponents = { wang:'王楚钦', harimoto:'张本智和', ovtcharov:'奥恰洛夫', sun:'孙颖莎' };
   var opponent = 'wang';
@@ -22,6 +24,8 @@
   var touchServe = new Set();
   var serveButtons = Array.from(document.querySelectorAll('[data-serve-key]'));
   var aim = [0, K.TABLE.HEIGHT, -.93], selected = 'drive', usesSensor = false;
+  // 相机看不到人时自动退回键盘，看到人再自动切回来。手动切换会清掉这个标记。
+  var autoFallbackAt = 0, autoFellBack = false;
   var pressed = new Set(), spaceHeld = false;
   var stick = {pointer:null,x:0,y:0};
   var touchSide = null;
@@ -407,7 +411,7 @@
     loadFits();
     pipe.recalibrate();
   };
-  $('b_input').onclick = function () { setMode(input.mode === 'pose' ? 'keyboard' : 'pose'); };
+  $('b_input').onclick = function () { autoFellBack = false; setMode(input.mode === 'pose' ? 'keyboard' : 'pose'); };
   $('b_source').onclick = function () {
     usesSensor = !usesSensor;
     pipe.use(usesSensor ? new PP.source.WebSocketSource('ws://127.0.0.1:8770/?role=game') : mock);
@@ -542,7 +546,8 @@
       }
       if (code === 'KeyF' && canServe()) return;
     }
-    if (movementKeys[code] && (input.mode === 'keyboard' || code.indexOf('Arrow') === 0)) {
+    // 体感模式下也放行 WASD：相机够不到人时，键位是唯一能救命的后路。
+    if (movementKeys[code]) {
       event.preventDefault();
       pressed.add(code);
       return;
@@ -626,7 +631,11 @@
       : rules.state === 'toss' ? serverName + '抛球中' : rules.state === 'let' ? '擦网重发'
       : rules.state === 'over' ? '比赛结束' : ready ? '轮到你发球' : serverName + '准备发球';
     if (snapshot.serveWaiting && rules.state === 'ready') status = '准备抛球';
-    if (poseWaiting(out)) status = '等待体感标定';
+    if (poseWaiting(out)) {
+      // 分清两种情况：还在标定，和相机根本没看到人。后者要说人话，否则用户只会觉得"坏了"。
+      var blind = input.mode === 'pose' && (!pipe.lastBodyAt || Date.now() - pipe.lastBodyAt > 2000);
+      status = blind ? '相机里没有人 · 请站到正前方' : '等待体感标定';
+    }
     setText('s_state', status);
     $('s_tech').classList.toggle('outside', input.assist && snapshot.assistGuide && !snapshot.assistGuide.inRange);
     var returnChoice = chord?.action === 'return' ? PP.court.returnVariant(chord.keys,input.hand) : snapshot.returnChoice;
@@ -648,8 +657,9 @@
         : (guide && !guide.inRange ? guidance : '') || returnStatus ||
         (canReturn() ? keyHint : input.mode === 'pose' ? '身体走位 · 到位自动接球' : 'WASD / 方向键走位 · 到位自动接球'));
     } else if (input.mode === 'pose') {
+      var zoneName = out.stance ? '左中右'.charAt(out.stance.zone) + '区' : '';
       setText('s_tech', poseServe ? '发球 · ' + poseServeLabel + ' · 抛球后挥拍'
-        : label(out.target && out.target.technique) || '等待手部识别');
+        : (label(out.target && out.target.technique) || '等待手部识别') + (zoneName ? ' · ' + zoneName : ''));
     } else {
       setText('hint', returnStatus || (canReturn() ? keyHint : 'WASD 走位 · J 正手 / K 反手'));
     }
@@ -743,6 +753,21 @@
     frameCount++;
     var recording = pipe.recording;
     var out = pipe.step(dt);
+
+    // 相机够不到人时退回键盘：否则比赛会卡在"等待体感标定"，按什么键都没反应。
+    if (usesSensor) {
+      var noBody = !pipe.lastBodyAt || Date.now() - pipe.lastBodyAt > 3000;
+      if (noBody && input.mode === 'pose' && Date.now() - autoFallbackAt > 6000) {
+        autoFallbackAt = Date.now();
+        autoFellBack = true;
+        setMode('keyboard');
+        toast('相机里没有看到人', '已切到键盘：WASD 走位 · J 正手 / K 反手（走进画面会自动切回体感）');
+      } else if (!noBody && autoFellBack && input.mode === 'keyboard') {
+        autoFellBack = false;
+        setMode('pose');
+        toast('检测到你了', '已切回体感模式');
+      }
+    }
     var serveCmd = pipe.takeServe();
     if (serveCmd && canServe()) {
       if (input.assist) {

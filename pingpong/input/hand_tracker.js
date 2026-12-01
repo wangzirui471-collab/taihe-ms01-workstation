@@ -115,17 +115,20 @@
 
   /* 抛球手势：掌心快速上抬后开始下落。返回 true 表示可以进入发球抛球。 */
   HandTracker.prototype.detectToss = function (state) {
-    if (!state || !state.ok) { this.tossState = 'idle'; return false; }
-    var y = state.cy;
+    if (!state || !state.ok) { this.tossState = 'idle'; this.tossAt = 0; return false; }
+    var y = state.cy, now = Date.now();
     if (this.tossState === 'idle') {
-      if (state.swingDir && state.swingDir[1] > 0.45 && state.swingSpeed > 0.5) {
-        this.tossState = 'rising'; this.tossTop = y;
+      // 原来要求 0.45 / 0.5，等于要"猛抬手"才算；放松到 0.30 / 0.32，正常上抬就能触发。
+      if (state.swingDir && state.swingDir[1] > 0.30 && state.swingSpeed > 0.32) {
+        this.tossState = 'rising'; this.tossTop = y; this.tossAt = now;
       }
       return false;
     }
     if (this.tossState === 'rising') {
-      if (y < this.tossTop) this.tossTop = y;
-      else if (y - this.tossTop > 0.02) {
+      // 手举着不动或丢帧时不能一直卡在 rising，否则下一次永远发不出球。
+      if (now - (this.tossAt || 0) > 1400) { this.tossState = 'idle'; return false; }
+      if (y < this.tossTop) { this.tossTop = y; this.tossAt = now; }
+      else if (y - this.tossTop > 0.012) {
         this.tossState = 'idle';
         return true;                 // 上抬后回落 = 完成抛球
       }

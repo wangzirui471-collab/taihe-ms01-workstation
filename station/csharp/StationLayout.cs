@@ -452,7 +452,7 @@ public partial class StationForm : Form {
     readonly LiveImageBox depthPicture=new LiveImageBox();
     readonly ComboBox rightPaneMode=new ComboBox();
     readonly ComboBox paneMode=new ComboBox();
-    readonly LiveImageBox picture=new LiveImageBox();
+    readonly LiveImageBox picture=new LiveImageBox{ShowZones=true};
     readonly Panel drawer=new Panel();
     readonly ListView jointTable=new ListView();
     readonly TextBox drawerLog=new TextBox();
@@ -967,7 +967,7 @@ public partial class StationForm : Form {
         }
     }
 
-    // 乒乓入口：启动 pingpong-runner 目录下的 start_pingpong.cmd
+    // 乒乓入口：启动 pingpong 目录下的 start_pingpong.cmd
     void OpenPingpong(){
         string log=Path.Combine(Path.GetTempPath(),"ms01_pingpong_click.log");
         try{

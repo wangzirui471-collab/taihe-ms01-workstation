@@ -52,6 +52,8 @@
     this.stanceFrames = 0;
     this.lastGood = null;
     this.lastGoodAt = 0;
+    // 最近一次真正检测到人体的时间：相机够不到人时 UI 要能说出实话，而不是干等标定。
+    this.lastBodyAt = 0;
     this.lastOut = null;
     this.freeHistory = [];
     this.serveVariant = 'plain';
@@ -244,6 +246,7 @@
       var state = this.hand.read(frame, this.sensorStep);
       this.calib.update(frame, state.ok ? state : null);
       var body = this.body.read(frame, this.calib, this.sensorStep);
+      if (body.ok) this.lastBodyAt = sample.time;
       if (body.ok) this.stanceFrames = Math.min(12, this.stanceFrames + 1);
       else if (this.stanceFrames < 12) this.stanceFrames = 0;
       var stance = body.locomotion || { x: 0, z: Court.HOME };

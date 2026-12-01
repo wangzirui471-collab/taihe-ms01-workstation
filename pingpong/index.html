@@ -241,7 +241,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
 <details id="settings" class="ui"><summary class="menu-label">☷ 设置</summary>
   <div class="menu panel">
     <section><h2>难度</h2>
-      <button id="b_assist" class="tool" type="button" aria-pressed="true">自动接球</button> <button id="b_auto_serve" class="tool" type="button" aria-pressed="true">自动发球</button>
+      <button id="b_assist" class="tool" type="button" aria-pressed="false">自动接球</button> <button id="b_auto_serve" class="tool" type="button" aria-pressed="false">自动发球</button>
       <p id="assist_settings">走进接球范围就会自动挥拍。</p>
       <div class="strip" style="margin-top:8px;">
         <button class="difficulty active" data-diff="novice" aria-pressed="true">1 新手</button><button class="difficulty" data-diff="normal">2 普通</button>
@@ -4797,7 +4797,9 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       dz = V.clamp((control.stance.z - feet.z) * 9, -2.7, 2.7);
     }
     var blend = 1 - Math.exp(-dt * 19);
-    var x = V.clamp(feet.x + (feet.vx + (dx - feet.vx) * blend) * dt, -1.60, 1.60);
+    // 横向锁在球桌范围内：原来 ±1.60 能走到台子外面很远，球拍够不着边线反而更别扭。
+    var x = V.clamp(feet.x + (feet.vx + (dx - feet.vx) * blend) * dt,
+                    -(T.HALF_W + 0.10), T.HALF_W + 0.10);
     var nearTable = Math.abs(x) < T.HALF_W + 0.26 ? 1.66 : 1.12;
     var z = V.clamp(feet.z + (feet.vz + (dz - feet.vz) * blend) * dt, nearTable, 3.16);
     feet.vx = (x - feet.x) / dt;
@@ -6341,17 +6343,20 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
 
   /* 抛球手势：掌心快速上抬后开始下落。返回 true 表示可以进入发球抛球。 */
   HandTracker.prototype.detectToss = function (state) {
-    if (!state || !state.ok) { this.tossState = 'idle'; return false; }
-    var y = state.cy;
+    if (!state || !state.ok) { this.tossState = 'idle'; this.tossAt = 0; return false; }
+    var y = state.cy, now = Date.now();
     if (this.tossState === 'idle') {
-      if (state.swingDir && state.swingDir[1] > 0.45 && state.swingSpeed > 0.5) {
-        this.tossState = 'rising'; this.tossTop = y;
+      // 原来要求 0.45 / 0.5，等于要"猛抬手"才算；放松到 0.30 / 0.32，正常上抬就能触发。
+      if (state.swingDir && state.swingDir[1] > 0.30 && state.swingSpeed > 0.32) {
+        this.tossState = 'rising'; this.tossTop = y; this.tossAt = now;
       }
       return false;
     }
     if (this.tossState === 'rising') {
-      if (y < this.tossTop) this.tossTop = y;
-      else if (y - this.tossTop > 0.02) {
+      // 手举着不动或丢帧时不能一直卡在 rising，否则下一次永远发不出球。
+      if (now - (this.tossAt || 0) > 1400) { this.tossState = 'idle'; return false; }
+      if (y < this.tossTop) { this.tossTop = y; this.tossAt = now; }
+      else if (y - this.tossTop > 0.012) {
         this.tossState = 'idle';
         return true;                 // 上抬后回落 = 完成抛球
       }
@@ -6398,10 +6403,23 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     this.baseDepth = null;
     this.feetBase = null;
     this.smoothStance = [0, 0, 0];
+    // 三分区：画面和球桌都切成左/中/右三段，站在哪段球拍就落在哪段。
+    // 连续映射时人一晃球拍就飘，分区后只有明确跨步才换区，手感稳得多。
+    this.zone = 1;
+    this.zoneX = 0;
+    this.lastRel = 0;
   }
+
+  // 三个分区中心（米）。球桌半宽 0.7625，取三分点，保证球拍始终在台面覆盖范围内。
+  var ZONE_X = [-0.51, 0, 0.51];
+  var ZONE_ENTER = 0.42;   // 跨出 0.42 个肩宽才换区
+  var ZONE_BACK = 0.26;    // 回到 0.26 以内才回中（滞回，防抖）
+  var ZONE_LIMIT = 0.86;   // 横向硬边界：略大于桌半宽，够着边线就停
+  var DEPTH_DEAD = 0.05;   // 前后死区：这么点深度变化当没动
 
   BodyTracker.prototype.reset = function () {
     this.baseTorso = null; this.baseDepth = null; this.feetBase = null; this.smoothStance = [0, 0, 0];
+    this.zone = 1; this.zoneX = 0; this.lastRel = 0;
   };
 
   function conf(pose, i) { return pose[i] && pose[i][2] > 0.15; }
@@ -6481,11 +6499,35 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       ? (dH - baseFeet.depth) * (baseFeet.depth > 20 ? 0.001 : 1)
       : (baseFeet.shoulder / sw - 1) * 1.4;
     var delta = [hc[0] - baseFeet.x, 0];
+    var rel = delta[0] / Math.max(0.05, baseFeet.shoulder);
+    this.lastRel = rel;
+
+    // 横向：三分区 + 滞回。只认"明确跨了一步"，不认站着晃。
+    if (this.zone === 1) {
+      if (rel < -ZONE_ENTER) this.zone = 0;
+      else if (rel > ZONE_ENTER) this.zone = 2;
+    } else if (this.zone === 0) {
+      if (rel > ZONE_ENTER) this.zone = 2;
+      else if (rel > -ZONE_BACK) this.zone = 1;
+    } else {
+      if (rel < -ZONE_ENTER) this.zone = 0;
+      else if (rel < ZONE_BACK) this.zone = 1;
+    }
+    if (this.zoneX === 0 && this.zone === 1 && !this.zoneInit) {
+      this.zoneInit = true;         // 首次落在中区，直接对齐，不做过渡
+    }
+    this.zoneX += (ZONE_X[this.zone] - this.zoneX) * 0.30;
+
+    // 纵向：先扣死区再降增益，原来 1.85 倍太灵敏，稍微一倾就冲到台前。
+    var dm = Math.abs(depthMove) < DEPTH_DEAD ? 0 : depthMove;
+    var zTarget = NS.court.HOME + dm * 0.85 - leanForward * 0.06;
+
     return {
       locomotion: {
-        x: V.clamp(delta[0] / baseFeet.shoulder * 1.38, -1.60, 1.60),
-        z: V.clamp(NS.court.HOME + depthMove * 1.85 - leanForward * .10, 1.12, 3.16),
-        depth: depthMove, imageDelta: delta
+        x: V.clamp(this.zoneX, -ZONE_LIMIT, ZONE_LIMIT),
+        z: V.clamp(zTarget, 1.30, 2.52),
+        depth: depthMove, imageDelta: delta,
+        zone: this.zone, zoneRel: rel
       },
       ok: true, leanX: leanX, leanForward: leanForward,
       weightShift: (p[C.L_HIP][0] - p[C.R_HIP][0]) / sw,
@@ -6766,6 +6808,8 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     this.stanceFrames = 0;
     this.lastGood = null;
     this.lastGoodAt = 0;
+    // 最近一次真正检测到人体的时间：相机够不到人时 UI 要能说出实话，而不是干等标定。
+    this.lastBodyAt = 0;
     this.lastOut = null;
     this.freeHistory = [];
     this.serveVariant = 'plain';
@@ -6958,6 +7002,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       var state = this.hand.read(frame, this.sensorStep);
       this.calib.update(frame, state.ok ? state : null);
       var body = this.body.read(frame, this.calib, this.sensorStep);
+      if (body.ok) this.lastBodyAt = sample.time;
       if (body.ok) this.stanceFrames = Math.min(12, this.stanceFrames + 1);
       else if (this.stanceFrames < 12) this.stanceFrames = 0;
       var stance = body.locomotion || { x: 0, z: Court.HOME };
@@ -9511,7 +9556,9 @@ window.PP_ATHLETE_BODIES = {
   } catch (_) {}
   var pipe = new PP.pipeline.Pipeline({match:match,part:playerHand});
   var mock = new PP.source.MockSource({ hz: 60 });
-  var input = { mode: 'keyboard', hand: playerHand, move: [0, 0], stance: null, assist: true, autoServe:true, servePicking:false };
+  // 默认全部手动：自动发球会在 0.7 秒内把球发出去，用户按空格永远抢不到；
+  // 自动接球要求"身体到位"，相机看不到人时站位不动，等于永远接不到。
+  var input = { mode: 'keyboard', hand: playerHand, move: [0, 0], stance: null, assist: false, autoServe: false, servePicking: false };
   var players = { fan:'樊振东', ma:'马龙' };
   var opponents = { wang:'王楚钦', harimoto:'张本智和', ovtcharov:'奥恰洛夫', sun:'孙颖莎' };
   var opponent = 'wang';
@@ -9521,6 +9568,8 @@ window.PP_ATHLETE_BODIES = {
   var touchServe = new Set();
   var serveButtons = Array.from(document.querySelectorAll('[data-serve-key]'));
   var aim = [0, K.TABLE.HEIGHT, -.93], selected = 'drive', usesSensor = false;
+  // 相机看不到人时自动退回键盘，看到人再自动切回来。手动切换会清掉这个标记。
+  var autoFallbackAt = 0, autoFellBack = false;
   var pressed = new Set(), spaceHeld = false;
   var stick = {pointer:null,x:0,y:0};
   var touchSide = null;
@@ -9906,7 +9955,7 @@ window.PP_ATHLETE_BODIES = {
     loadFits();
     pipe.recalibrate();
   };
-  $('b_input').onclick = function () { setMode(input.mode === 'pose' ? 'keyboard' : 'pose'); };
+  $('b_input').onclick = function () { autoFellBack = false; setMode(input.mode === 'pose' ? 'keyboard' : 'pose'); };
   $('b_source').onclick = function () {
     usesSensor = !usesSensor;
     pipe.use(usesSensor ? new PP.source.WebSocketSource('ws://127.0.0.1:8770/?role=game') : mock);
@@ -10041,7 +10090,8 @@ window.PP_ATHLETE_BODIES = {
       }
       if (code === 'KeyF' && canServe()) return;
     }
-    if (movementKeys[code] && (input.mode === 'keyboard' || code.indexOf('Arrow') === 0)) {
+    // 体感模式下也放行 WASD：相机够不到人时，键位是唯一能救命的后路。
+    if (movementKeys[code]) {
       event.preventDefault();
       pressed.add(code);
       return;
@@ -10125,7 +10175,11 @@ window.PP_ATHLETE_BODIES = {
       : rules.state === 'toss' ? serverName + '抛球中' : rules.state === 'let' ? '擦网重发'
       : rules.state === 'over' ? '比赛结束' : ready ? '轮到你发球' : serverName + '准备发球';
     if (snapshot.serveWaiting && rules.state === 'ready') status = '准备抛球';
-    if (poseWaiting(out)) status = '等待体感标定';
+    if (poseWaiting(out)) {
+      // 分清两种情况：还在标定，和相机根本没看到人。后者要说人话，否则用户只会觉得"坏了"。
+      var blind = input.mode === 'pose' && (!pipe.lastBodyAt || Date.now() - pipe.lastBodyAt > 2000);
+      status = blind ? '相机里没有人 · 请站到正前方' : '等待体感标定';
+    }
     setText('s_state', status);
     $('s_tech').classList.toggle('outside', input.assist && snapshot.assistGuide && !snapshot.assistGuide.inRange);
     var returnChoice = chord?.action === 'return' ? PP.court.returnVariant(chord.keys,input.hand) : snapshot.returnChoice;
@@ -10147,8 +10201,9 @@ window.PP_ATHLETE_BODIES = {
         : (guide && !guide.inRange ? guidance : '') || returnStatus ||
         (canReturn() ? keyHint : input.mode === 'pose' ? '身体走位 · 到位自动接球' : 'WASD / 方向键走位 · 到位自动接球'));
     } else if (input.mode === 'pose') {
+      var zoneName = out.stance ? '左中右'.charAt(out.stance.zone) + '区' : '';
       setText('s_tech', poseServe ? '发球 · ' + poseServeLabel + ' · 抛球后挥拍'
-        : label(out.target && out.target.technique) || '等待手部识别');
+        : (label(out.target && out.target.technique) || '等待手部识别') + (zoneName ? ' · ' + zoneName : ''));
     } else {
       setText('hint', returnStatus || (canReturn() ? keyHint : 'WASD 走位 · J 正手 / K 反手'));
     }
@@ -10242,6 +10297,21 @@ window.PP_ATHLETE_BODIES = {
     frameCount++;
     var recording = pipe.recording;
     var out = pipe.step(dt);
+
+    // 相机够不到人时退回键盘：否则比赛会卡在"等待体感标定"，按什么键都没反应。
+    if (usesSensor) {
+      var noBody = !pipe.lastBodyAt || Date.now() - pipe.lastBodyAt > 3000;
+      if (noBody && input.mode === 'pose' && Date.now() - autoFallbackAt > 6000) {
+        autoFallbackAt = Date.now();
+        autoFellBack = true;
+        setMode('keyboard');
+        toast('相机里没有看到人', '已切到键盘：WASD 走位 · J 正手 / K 反手（走进画面会自动切回体感）');
+      } else if (!noBody && autoFellBack && input.mode === 'keyboard') {
+        autoFellBack = false;
+        setMode('pose');
+        toast('检测到你了', '已切回体感模式');
+      }
+    }
     var serveCmd = pipe.takeServe();
     if (serveCmd && canServe()) {
       if (input.assist) {

@@ -32,7 +32,9 @@
       dz = V.clamp((control.stance.z - feet.z) * 9, -2.7, 2.7);
     }
     var blend = 1 - Math.exp(-dt * 19);
-    var x = V.clamp(feet.x + (feet.vx + (dx - feet.vx) * blend) * dt, -1.60, 1.60);
+    // 横向锁在球桌范围内：原来 ±1.60 能走到台子外面很远，球拍够不着边线反而更别扭。
+    var x = V.clamp(feet.x + (feet.vx + (dx - feet.vx) * blend) * dt,
+                    -(T.HALF_W + 0.10), T.HALF_W + 0.10);
     var nearTable = Math.abs(x) < T.HALF_W + 0.26 ? 1.66 : 1.12;
     var z = V.clamp(feet.z + (feet.vz + (dz - feet.vz) * blend) * dt, nearTable, 3.16);
     feet.vx = (x - feet.x) / dt;

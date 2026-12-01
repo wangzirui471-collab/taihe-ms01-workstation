@@ -28,13 +28,15 @@ import time
 from urllib.parse import urlparse, parse_qs
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# 输出目录按脚本位置推断（files/pingpong/bridge -> files/outputs），
-# 这样整个 files 目录搬到别的盘也不会失联。可用 --root 追加搜索根。
+# 输出目录优先按脚本位置推断（files/pingpong/bridge -> files/outputs），
+# 这样整个 files 目录搬到别的盘也不会失联；两个绝对路径留作兜底。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOTS = []
 for _p in (
         os.path.normpath(os.path.join(_HERE, "..", "..", "outputs")),
-        os.path.normpath(os.path.join(_HERE, "..", "..", "..", "outputs"))):
+        os.path.normpath(os.path.join(_HERE, "..", "..", "..", "outputs")),
+        r"D:/MS01_delivery_20261118/files/outputs",
+        r"D:/shangweiji/Taihe_TH-MS01/files/outputs"):
     if _p not in ROOTS:
         ROOTS.append(_p)
 clients = set()
@@ -236,6 +238,16 @@ def mock_frame(t, mirror=False):
     }
 
 
+def person_height(person):
+    """人形在归一化画面里的纵向跨度。椅子这类静物通常只有 0.2~0.3。"""
+    pts = [(q[0], q[1]) for q in (person.get("pose33") or [])
+           if q and len(q) >= 3 and (q[0] or q[1])]
+    if len(pts) < 4:
+        return 0.0
+    ys = [y for _, y in pts]
+    return max(ys) - min(ys)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
@@ -245,6 +257,8 @@ def main():
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--mirror", action="store_true")
     ap.add_argument("--stat", action="store_true", help="每 5 秒打印一次帧率和发送前等待时间")
+    ap.add_argument("--min-height", type=float, default=0.33, dest="min_height",
+                    help="人形纵向跨度低于该比例就当作静物忽略（0 关闭），默认 0.33")
     args = ap.parse_args()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -265,6 +279,8 @@ def main():
     threading.Thread(target=accept_loop, daemon=True).start()
 
     last_m, last_path, last_ok = 0, None, time.time()
+    last_empty = 0.0
+    dropped_hint = False
     t0 = time.time()
     stats = {"at": time.time(), "frames": 0, "age": 0.0}
     while True:
@@ -302,8 +318,22 @@ def main():
             time.sleep(0.02)
             continue
         people = data.get("people") or []
-        if not people and time.time() - last_ok < 0.30:
-            continue                      # 短暂丢帧保持上一帧，不发空包
+        if args.min_height > 0 and people:
+            kept = [p for p in people if person_height(p) >= args.min_height]
+            if len(kept) != len(people):
+                if not dropped_hint:
+                    log("忽略 %d 个人形（高度 < %.0f%%，多半是椅子/静物）"
+                        % (len(people) - len(kept), args.min_height * 100))
+                    dropped_hint = True
+                data["people"] = people = kept
+        if not people:
+            # 没有人体也要发：游戏端靠这个空包把控制权交回键盘。
+            # 原来这里直接 continue，结果是球拍僵在最后一帧，人一走开就彻底失控。
+            now = time.time()
+            if now - last_empty < 0.1:
+                time.sleep(0.004)
+                continue
+            last_empty = now
         sent_at = time.time()
         data["_ts"] = round(sent_at, 4)
         if args.mirror:
