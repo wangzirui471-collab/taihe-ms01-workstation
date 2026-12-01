@@ -31,7 +31,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_lan_url_and_auth_do_not_accept_arbitrary_destinations(self):
         from protocol import normalize_url,authorized
-        self.assertEqual(normalize_url('http://192.168.1.8:8890'),'http://192.168.1.8:8890')
+        self.assertEqual(normalize_url('http://192.168.0.10:8890'),'http://192.168.0.10:8890')
         for url in ('http://8.8.8.8:8890','file:///tmp/a','http://user:pass@127.0.0.1','http://127.0.0.1/path'):
             with self.assertRaises(ValueError):normalize_url(url)
         self.assertFalse(authorized('Bearer '+('a'*32),'b'*32))

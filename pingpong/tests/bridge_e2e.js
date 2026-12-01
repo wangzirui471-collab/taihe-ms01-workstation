@@ -14,7 +14,7 @@ var ROOT = path.join(__dirname, '..');
 ].forEach(function (f) { require(path.join(ROOT, f)); });
 
 var PP = globalThis.PP;
-var PY = process.env.PP_PYTHON || 'D:/MS01_delivery_20261118/files/runtime/python.exe';
+var PY = process.env.PP_PYTHON || 'python';
 var PORT = 8787;
 var TMP = path.join(ROOT, '.e2e');
 var FEED = path.join(TMP, 'latest_keypoints.json');

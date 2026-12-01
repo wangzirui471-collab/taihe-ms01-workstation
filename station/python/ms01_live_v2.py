@@ -8,7 +8,7 @@ Changes vs ms01_live_preview.py:
   * lower detection threshold + num_poses default 1, measured pose hit rate was only 21.8%
 
 Run in WSL:
-  cd /mnt/c/Users/Administrator/Documents/Codex/2026-10-22/https-github-com-ultralytics-ultralytics-https/work
+  cd <repo>/station/python
   ./pose-probe-env/bin/python ms01_live_v2.py
 """
 import argparse

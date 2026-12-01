@@ -1,7 +1,8 @@
 """Optional AMD/Intel/NVIDIA DirectML dependency archive; official wheel hash."""
+import os
 from pathlib import Path
 import hashlib,json,shutil,urllib.request,zipfile
-build=Path('D:/ms01-workstation-build');out=Path('D:/MS01_Workstation_20261029')
+build=Path(os.environ.get('MS01_BUILD','D:/ms01-workstation-build'));out=Path(os.environ.get('MS01_OUT','D:/MS01_Workstation_20261029'))
 version='1.24.4'
 with urllib.request.urlopen(f'https://pypi.org/pypi/onnxruntime-directml/{version}/json',timeout=20) as response:data=json.load(response)
 item=next(v for v in data['urls'] if v['filename'].endswith('cp313-cp313-win_amd64.whl'))

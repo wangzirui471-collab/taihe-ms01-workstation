@@ -1,8 +1,9 @@
 """Verify official PyPI wheel hashes and merge an optional CUDA runtime ZIP."""
+import os
 from pathlib import Path
 import hashlib,json,urllib.request,zipfile,shutil
-WHEELS=Path('D:/ms01-workstation-build/wheels')
-OUT=Path('D:/MS01_Workstation_20261029');OUT.mkdir(parents=True,exist_ok=True)
+WHEELS=Path(os.environ.get('MS01_BUILD','D:/ms01-workstation-build'))/'wheels'
+OUT=Path(os.environ.get('MS01_OUT','D:/MS01_Workstation_20261029'));OUT.mkdir(parents=True,exist_ok=True)
 packages=[('onnxruntime-gpu','1.23.2'),('nvidia-cuda-runtime-cu12','12.8.90'),('nvidia-cublas-cu12','12.8.4.1'),('nvidia-cudnn-cu12','9.10.2.21')]
 manifest=[]
 for name,version in packages:

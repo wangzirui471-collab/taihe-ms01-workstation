@@ -919,8 +919,7 @@ public partial class StationForm : Form {
             string[] candidates={
                 Path.Combine(baseDir,"..","pose-runner","start_runner.cmd"),
                 Path.Combine(baseDir,"..","..","pose-runner","start_runner.cmd"),
-                Path.Combine(@"C:/Users/tai-he/WorkBuddy/2026-11-13-14-10-22/pose-runner-demo","start_runner.cmd"),
-                Path.Combine(@"C:/Users/tai-he/Desktop/姿态跑酷","start_runner.cmd")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),"姿态跑酷","start_runner.cmd")
             };
             foreach(string candidate in candidates){
                 string full;
@@ -949,7 +948,7 @@ public partial class StationForm : Form {
             string[] candidates={
                 Path.Combine(baseDir,"..","fps-runner","start_fps.cmd"),
                 Path.Combine(baseDir,"..","..","fps-runner","start_fps.cmd"),
-                Path.Combine(@"C:/Users/tai-he/Desktop","FPS姿态启动.cmd")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),"FPS姿态启动.cmd")
             };
             foreach(string candidate in candidates){
                 string full;
@@ -977,7 +976,7 @@ public partial class StationForm : Form {
             string[] candidates={
                 Path.Combine(baseDir,"..","pingpong","start_pingpong.cmd"),
                 Path.Combine(baseDir,"..","..","pingpong","start_pingpong.cmd"),
-                Path.Combine(@"C:/Users/tai-he/Desktop","MS01 乒乓.cmd")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop),"MS01 乒乓.cmd")
             };
             foreach(string candidate in candidates){
                 string full;
@@ -1384,8 +1383,7 @@ public partial class StationForm : Form {
     }
     string GetDefaultStudioPath(){
         string[] candidates={
-            Path.Combine(root,"..","MS01_Training_Studio"),
-            @"C:\Users\Administrator\Documents\Codex\2026-10-22\https-github-com-ultralytics-ultralytics-https\outputs\MS01_Training_Studio"};
+            Path.Combine(root,"..","MS01_Training_Studio")};
         foreach(string candidate in candidates){try{if(Directory.Exists(Path.GetFullPath(candidate)))return Path.GetFullPath(candidate);}catch(Exception){}}
         return Path.GetFullPath(candidates[0]);
     }

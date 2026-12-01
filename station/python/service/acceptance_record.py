@@ -5,10 +5,11 @@ second computer are recorded as NOT_RUN instead of being claimed.
 """
 import hashlib
 import json
+import os
 import time
 from pathlib import Path
 
-DELIVERY = Path('D:/MS01_Workstation_20261029')
+DELIVERY = Path(os.environ.get('MS01_DELIVERY', 'dist'))
 build = json.loads((DELIVERY / 'build.json').read_text(encoding='utf-8'))
 SKIP = {'SHA256SUMS.txt', '验证记录.json', 'acceptance.log'}
 
@@ -25,8 +26,7 @@ lines = [f'{value[0]}  {name}' for name, value in sorted(manifest.items())]
 (DELIVERY / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 WORKSPACE_ONLY = {'acceptance_record.py', 'tick_plan.py'}
-WORK = Path('C:/Users/Administrator/Documents/Codex/2026-10-22/'
-            'https-github-com-ultralytics-ultralytics-https/work')
+WORK = Path(os.environ.get('MS01_WORKSPACE', 'work'))
 
 
 def digest_of(path):

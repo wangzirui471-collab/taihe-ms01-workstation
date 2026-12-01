@@ -28,15 +28,13 @@ import time
 from urllib.parse import urlparse, parse_qs
 
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-# 输出目录优先按脚本位置推断（files/pingpong/bridge -> files/outputs），
-# 这样整个 files 目录搬到别的盘也不会失联；两个绝对路径留作兜底。
+# 输出目录按脚本位置推断（files/pingpong/bridge -> files/outputs），
+# 这样整个 files 目录搬到别的盘也不会失联。可用 --root 追加搜索根。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOTS = []
 for _p in (
         os.path.normpath(os.path.join(_HERE, "..", "..", "outputs")),
-        os.path.normpath(os.path.join(_HERE, "..", "..", "..", "outputs")),
-        r"D:/MS01_delivery_20261118/files/outputs",
-        r"D:/shangweiji/Taihe_TH-MS01/files/outputs"):
+        os.path.normpath(os.path.join(_HERE, "..", "..", "..", "outputs"))):
     if _p not in ROOTS:
         ROOTS.append(_p)
 clients = set()

@@ -1,9 +1,8 @@
 """Tick the plan items that are actually verified; leave hardware-blocked ones open."""
+import os
 from pathlib import Path
 
-DOC = Path('C:/Users/Administrator/Documents/Codex/2026-10-22/'
-           'https-github-com-ultralytics-ultralytics-https/docs/superpowers/plans/'
-           '2026-10-29-thview-workstation.md')
+DOC = Path(os.environ.get('MS01_PLAN_DOC', 'docs/plan.md'))
 DONE = [
     'Write failing tests for bounded frame decompression',
     'Implement stdlib protocol and provider selection',
