@@ -2,7 +2,7 @@
   'use strict';
 
   const T = window.THREE;
-  if (!T.GLTFLoader || location.protocol === 'file:') return;
+  if (!T.GLTFLoader) return;
   const scriptUrl = document.currentScript.src;
   const assets = new URL(scriptUrl ? '../assets/heads/' : 'assets/heads/', scriptUrl || document.baseURI);
   const roster = new Set(['fan', 'ma', 'wang', 'harimoto', 'sun', 'ovtcharov']);
@@ -14,9 +14,15 @@
   const pending = new Map();
 
   async function loadHead(key) {
+    /* 两种取模方式：
+     *  1) 单文件版把 6 个头模以 base64 直接写进 HTML（window.PP_HEAD_DATA），
+     *     file:// 双击也能用精细头模 —— 以前这里遇到 file: 直接 return，
+     *     退化成程序化头模，看着就是"人物粗糙"。
+     *  2) 工程版 / http 源走同目录 assets/heads/*.glb。 */
+    const embedded = window.PP_HEAD_DATA && window.PP_HEAD_DATA[key];
     const url = new URL(key + '.glb', assets);
     url.searchParams.set('v', version);
-    const gltf = await loader.loadAsync(url.href);
+    const gltf = await loader.loadAsync(embedded || url.href);
 
     const head = gltf.scene;
     const bounds = new T.Box3().setFromObject(head);

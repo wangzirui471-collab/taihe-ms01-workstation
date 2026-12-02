@@ -46,7 +46,12 @@
     this.technique = 'block';
     this.techniqueHold = 0;
     this.assistMotion = null;
-    this.frameOpts = { mirror: this.mirror };
+    /* 左右修正。MS01 采集端 rotation=180、mirror_display_only=false，
+     * 画面横向和玩家真实左右是反的：人往自己右边走，画面里往左走。
+     * flipX 只翻坐标、不动左右手标签（mirror 会换标签，那是给外部镜像视频源用的），
+     * 所以修正走位方向的同时，右手还是右手、左手还是左手。
+     * 默认开着；界面上「左右镜像」按钮可以临时关掉。 */
+    this.frameOpts = { mirror: this.mirror, flipX: opts.flipX !== false };
     this.pending = null;
     this.inbox = [];
     this.stanceFrames = 0;
@@ -254,11 +259,19 @@
       var relative = [world[0], world[1] + body.stanceOffset[1], world[2] - Court.HOME];
       var position = [stance.x + relative[0], relative[1], stance.z + relative[2]];
       var free = this.freeHand.read(frame, this.sensorStep);
+      /* 抛球点：任一只手可见就能算。
+       * 原来必须非持拍手可见，现场经常是"只抬起发球手、另一只手放身侧"，
+       * 或者红外里另一只手被躯干挡住——那种情况 tossPosition 一直是 null，
+       * 发球判定整条链直接不成立，表现就是"手怎么动都没反应"。 */
       var tossPosition = null;
-      if (free.ok && state.ok && this.calib.base) {
+      if (this.calib.base && (free.ok || state.ok)) {
         var shoulder = Math.max(.05, this.calib.base.sw);
-        tossPosition = [position[0] + (free.cx-state.cx)/shoulder*.62,
-          position[1] + (state.cy-free.cy)/shoulder*.48, position[2]];
+        var handX = free.ok ? free.cx : state.cx;
+        var handY = free.ok ? free.cy : state.cy;
+        var refX = state.ok ? state.cx : this.calib.base.cx;
+        var refY = state.ok ? state.cy : this.calib.base.cy;
+        tossPosition = [position[0] + (handX - refX) / shoulder * .62,
+          position[1] + (refY - handY) / shoulder * .48, position[2]];
       }
       // 发球准备阶段记录非持拍手的轨迹：抛球瞬间取最高点，得到"往哪边展手"。
       var readyServe = this.match.rules.state === 'ready' && this.match.rules.server === 'player';
@@ -321,7 +334,12 @@
         this.swingVelocity = [0, 0, 0];
       }
 
-      if (this.autoServeGesture && calibrated && readyServe && tossPosition && this.freeHand.detectToss(free)) {
+      /* 发球触发：看到发球手就发，不再要求"上抬后回落"的抛球手势。
+       * 原判据要求掌心每秒移动半个画面高度、向上分量过 45%、抬到顶还要回落 2%，
+       * 现场几乎做不出来 —— 自动发球开着也永远发不出去，用户感觉是"手完全没反应"。
+       * 现在只要非持拍手被稳定跟踪到（free.ok）就发出，旋向仍由最近 0.55s 的
+       * 展手方向决定：往上上旋、往下下旋、往左左侧旋、往右右侧旋，斜向自动组合。 */
+      if (this.autoServeGesture && calibrated && readyServe && tossPosition) {
         var history = this.freeHistory, first = history[0], peak = history[0];
         for (var h = 1; h < history.length; h++) if (history[h].y > peak.y) peak = history[h];
         this.serveVariant = serveVariantFromSwipe(

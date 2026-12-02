@@ -12,9 +12,12 @@
   } catch (_) {}
   var pipe = new PP.pipeline.Pipeline({match:match,part:playerHand});
   var mock = new PP.source.MockSource({ hz: 60 });
-  // 默认全部手动：自动发球会在 0.7 秒内把球发出去，用户按空格永远抢不到；
-  // 自动接球要求"身体到位"，相机看不到人时站位不动，等于永远接不到。
-  var input = { mode: 'keyboard', hand: playerHand, move: [0, 0], stance: null, assist: false, autoServe: false, servePicking: false };
+  /* 默认直接进体感 + 自动发球 + 自动接球。
+   * 之前默认键鼠、两个自动都关，现场打开就是"怎么弄都没反应"：
+   *   - 自动发球关着，体感又没有按键，球永远发不出去；
+   *   - 自动接球关着，手不动就没有挥拍，球过来必失分。
+   * 现在默认由手触发发球（看到发球手就发）、到位自动接球，站过去就能打。 */
+  var input = { mode: 'pose', hand: playerHand, move: [0, 0], stance: null, assist: true, autoServe: true, servePicking: false };
   var players = { fan:'樊振东', ma:'马龙' };
   var opponents = { wang:'王楚钦', harimoto:'张本智和', ovtcharov:'奥恰洛夫', sun:'孙颖莎' };
   var opponent = 'wang';
@@ -176,8 +179,9 @@
   }
 
   function setMode(mode) {
-    input = Object.assign({},input,{mode:mode,move:[0,0],stance:null,
-      autoServe: mode === 'pose' ? false : input.autoServe});
+    // 自动发球开关不能被体感模式清掉：体感里它是"看到发球手就发"的唯一入口，
+    // 之前这里把 pose 强行置 false，等于进游戏就把发球关了。
+    input = Object.assign({},input,{mode:mode,move:[0,0],stance:null});
     match.setPlayerControl(input);
     if (mode === 'pose') pipe.recalibrate();
     else mock.script = null;
@@ -712,24 +716,26 @@
     setText('s_fit', message);
   }
 
-  pipe.use(mock);
   loadFits();
-  setMode('keyboard');
+  /* 默认直接连感知台，不再要求现场手点「连接感知台」。
+   * 想用内置模拟数据（比如没接相机、只想看画面）在地址后加 #local。 */
+  var offline = /(?:^|[#&?])local(?:=1)?/.test(location.search + location.hash);
+  usesSensor = !offline;
+  pipe.use(offline ? mock : new PP.source.WebSocketSource('ws://127.0.0.1:8770/?role=game'));
+  setMode(offline ? 'keyboard' : 'pose');
+  setText('b_source', usesSensor ? '切到模拟源' : '切到感知台');
+  setText('b_live', usesSensor ? '体感标定' : '连接感知台');
   setDifficulty('novice');
   selectOpponent('wang');
-  // 感知台入口带 #pose：省掉现场再点一次"连接感知台/体感"的步骤。
+  // 左右镜像默认开：修正 MS01 画面 rotation=180 带来的左右反向。
+  $('b_mirror').setAttribute('aria-pressed', pipe.frameOpts.flipX);
+  /* 带 #pose 进来直接开局：现场打开就该能打，不该再点一次"开始"。
+   * 加 #auto 只是历史写法，现在等价。 */
   if (poseEntry) {
-    usesSensor = true;
-    pipe.use(new PP.source.WebSocketSource('ws://127.0.0.1:8770/?role=game'));
-    setMode('pose');
-    setText('b_source', '切到模拟源');
-    setText('b_live', '体感标定');
-    if (/auto/i.test(location.hash)) {
-      setTimeout(function () {
-        beginMatch();
-        toast('体感乒乓已接入', '展开发球手选旋转 · 手不动挡球 · 下切 · 上拉 · 快挥扣');
-      }, 260);
-    }
+    setTimeout(function () {
+      beginMatch();
+      toast('体感乒乓已接入', '看到发球手就发球 · 挥手方向决定旋向 · 到位自动接球');
+    }, 260);
   }
   window.__PP3D = {
     match: match, pipe: pipe, scene: scene, restart: restart, setDifficulty: setDifficulty,

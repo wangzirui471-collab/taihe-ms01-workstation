@@ -13,6 +13,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "render", "index.html")
 OUT = os.path.join(ROOT, "体感乒乓3D.html")
 DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop", "体感乒乓3D.html")
+HEADS = os.path.join(ROOT, "assets", "heads")
+HEAD_KEYS = ("fan", "ma", "wang", "harimoto", "sun", "ovtcharov")
+
+
+def head_payload():
+    """把 6 个精细头模 base64 写进单文件。
+
+    以前单文件版靠 http 源才能读 assets/heads/*.glb，双击 file:// 打开时
+    roster-heads 直接跳过，人物退化成程序化头模——现场看着就是"人物粗糙"。
+    现在头模随 HTML 一起走，双击也有精细建模。"""
+    import base64
+    items = []
+    for key in HEAD_KEYS:
+        path = os.path.join(HEADS, key + ".glb")
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        items.append('"%s":"data:model/gltf-binary;base64,%s"'
+                     % (key, base64.b64encode(raw).decode("ascii")))
+    if not items:
+        return ""
+    return "<script>window.PP_HEAD_DATA={%s};</script>\n" % ",".join(items)
 
 
 def build(output=None):
@@ -33,6 +56,12 @@ def build(output=None):
     html, n = re.subn(r'<script\s+src="([^"]+)"></script>', inline, html)
     if n == 0:
         raise ValueError("没有匹配到任何 <script src=...>，页面结构可能已改变")
+
+    payload = head_payload()
+    if payload:
+        if "</head>" not in html:
+            raise ValueError("页面没有 </head>，无法注入头模数据")
+        html = html.replace("</head>", payload + "</head>", 1)
 
     destination = output or OUT
     with io.open(destination, "w", encoding="utf-8", newline="") as target:

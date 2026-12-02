@@ -241,7 +241,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
 <details id="settings" class="ui"><summary class="menu-label">☷ 设置</summary>
   <div class="menu panel">
     <section><h2>难度</h2>
-      <button id="b_assist" class="tool" type="button" aria-pressed="false">自动接球</button> <button id="b_auto_serve" class="tool" type="button" aria-pressed="false">自动发球</button>
+      <button id="b_assist" class="tool" type="button" aria-pressed="true">自动接球</button> <button id="b_auto_serve" class="tool" type="button" aria-pressed="true">自动发球</button>
       <p id="assist_settings">走进接球范围就会自动挥拍。</p>
       <div class="strip" style="margin-top:8px;">
         <button class="difficulty active" data-diff="novice" aria-pressed="true">1 新手</button><button class="difficulty" data-diff="normal">2 普通</button>
@@ -258,7 +258,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
         <button type="button" class="tool" data-grip-style="athlete" aria-pressed="true">球员横板</button>
         <button type="button" class="tool" data-grip-style="penhold" aria-pressed="false">直板练习</button>
       </div>
-      <div class="strip" style="margin-top:6px;"><button id="b_input" class="tool">键鼠</button><button id="b_source" class="tool">切到感知台</button><button id="b_mirror" class="tool" aria-pressed="false">左右镜像</button></div>
+      <div class="strip" style="margin-top:6px;"><button id="b_input" class="tool">键鼠</button><button id="b_source" class="tool">切到感知台</button><button id="b_mirror" class="tool" aria-pressed="true" title="MS01 相机画面左右反向，默认已修正。只有走位方向又反了才需要点一次">左右修正</button></div>
       <div class="strip" style="margin-top:6px;"><button id="b_calib" class="tool">重新标定站姿</button><button id="b_forefit" class="tool">记录正手</button><button id="b_backfit" class="tool">记录反手</button></div>
       <p id="s_fit" role="status"></p>
     </section>

@@ -452,7 +452,7 @@ public partial class StationForm : Form {
     readonly LiveImageBox depthPicture=new LiveImageBox();
     readonly ComboBox rightPaneMode=new ComboBox();
     readonly ComboBox paneMode=new ComboBox();
-    readonly LiveImageBox picture=new LiveImageBox{ShowZones=true};
+    readonly LiveImageBox picture=new LiveImageBox();   // 不画分区线：分区只在内部判定，界面上不显示
     readonly Panel drawer=new Panel();
     readonly ListView jointTable=new ListView();
     readonly TextBox drawerLog=new TextBox();

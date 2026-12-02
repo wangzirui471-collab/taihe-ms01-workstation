@@ -223,6 +223,34 @@ ok('身体重建肩/肘/腕三点', !!body.arm && finiteVec(body.arm.shoulder) &
    finiteVec(body.arm.elbow) && finiteVec(body.arm.wrist));
 ok('站位偏移有限', finiteVec(body.stanceOffset));
 
+/* MS01 采集端 rotation=180，画面横向和玩家真实左右相反。
+ * 修正必须只翻坐标：如果连左右手标签一起换，"左手"就变成"右手"了。 */
+var rawFlip = mock.makeFrame(0);
+var noFlip = F.parseFrame(rawFlip, { now: 500 });
+var yesFlip = F.parseFrame(rawFlip, { now: 501, flipX: true });
+ok('flipX 把横向坐标镜像', Math.abs((1 - noFlip.pose17[0][0]) - yesFlip.pose17[0][0]) < 1e-9,
+   noFlip.pose17[0][0].toFixed(3) + ' -> ' + yesFlip.pose17[0][0].toFixed(3));
+ok('flipX 不交换左右手标签',
+   !!noFlip.hands.left === !!yesFlip.hands.left && !!noFlip.hands.right === !!yesFlip.hands.right,
+   '左:' + !!noFlip.hands.left + '/' + !!yesFlip.hands.left +
+   ' 右:' + !!noFlip.hands.right + '/' + !!yesFlip.hands.right);
+ok('左右修正默认开启',
+   new PP.pipeline.Pipeline({ match: new PP.match.Match({ difficulty: 'novice' }) }).frameOpts.flipX === true);
+
+// 发球：看到发球手就发，不再要求"上抬后回落"的抛球手势
+var serveMatch = new PP.match.Match({ difficulty: 'novice', firstServer: 'player',
+                                      rng: function () { return 0.5; } });
+var servePipe = new PP.pipeline.Pipeline({ match: serveMatch, part: 'right' });
+servePipe.autoServeGesture = true;
+var serveCmd = null;
+for (var sf = 0; sf < 60 * 4 && !serveCmd; sf++) {
+  servePipe.hub._emit(mock.makeFrame(sf / 60));
+  servePipe.step(1 / 60);
+  serveCmd = servePipe.takeServe();
+}
+ok('看到发球手就发球（不要求抛球手势）', !!serveCmd,
+   serveCmd ? '旋向=' + serveCmd.variant : '没有产生 servePending');
+
 /* ------------------------------------------------------------------ */
 section('10. 全链路集成（输入 -> 物理 -> 规则 -> AI）');
 var match = new PP.match.Match({ difficulty: 'novice', firstServer: 'ai',
