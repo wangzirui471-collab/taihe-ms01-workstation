@@ -16,7 +16,7 @@ var ROOT = path.join(__dirname, '..');
 var PP = globalThis.PP;
 var PY = process.env.PP_PYTHON || 'D:/MS01_delivery_20261118/files/runtime/python.exe';
 var PORT = 8787;
-var TMP = path.join(ROOT, '.e2e');
+var TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pp-bridge-'));
 var FEED = path.join(TMP, 'latest_keypoints.json');
 
 var pass = 0, fail = 0;
@@ -25,11 +25,10 @@ function ok(name, cond, extra) {
   else { fail++; console.log('  FAIL  ' + name + (extra ? '  ' + extra : '')); }
 }
 
-if (!fs.existsSync(TMP)) fs.mkdirSync(TMP, { recursive: true });
-
 /* ---------- 起桥接进程 ---------- */
 var child = cp.spawn(PY, ['-u', path.join(ROOT, 'bridge/pose_pingpong.py'),
   '--file', FEED, '--port', String(PORT), '--hz', '60'], { windowsHide: true });
+child.on('exit', function () { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 3 }); });
 var bridgeLog = '';
 child.stdout.on('data', function (d) { bridgeLog += d.toString(); });
 child.stderr.on('data', function (d) { bridgeLog += d.toString(); });
@@ -88,7 +87,7 @@ function frameAt(phase) {
   return raw;
 }
 
-var sentAt = {}, received = 0, firstAt = 0, lastAt = 0, maxGap = 0;
+var sentAt = {}, received = 0, firstAt = 0, lastAt = 0, maxGap = 0, programEnding = false;
 var pipeline = null, snapshots = [], techniques = {};
 
 function writeFrame(seq, phase) {
@@ -97,7 +96,15 @@ function writeFrame(seq, phase) {
   var tmp = FEED + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(raw));
   sentAt[seq] = Date.now();
-  fs.renameSync(tmp, FEED);
+  // 和工作站写入逻辑一致，文件暂时被占用时重试一次，再交给下一帧。
+  function publish(retry) {
+    try { fs.renameSync(tmp, FEED); }
+    catch (err) {
+      if (err.code !== 'EPERM' && err.code !== 'EBUSY' && err.code !== 'EACCES') throw err;
+      if (retry && !programEnding) setTimeout(function () { if (!programEnding) publish(false); }, 2);
+    }
+  }
+  publish(true);
 }
 
 setTimeout(function () {
@@ -146,6 +153,7 @@ setTimeout(function () {
 }, 900);
 
 function finish(sock) {
+  programEnding = true;
   console.log('\n=== 端到端结果 ===');
   ok('桥接进程输出正常', /发现输出|监听|ws/i.test(bridgeLog) || bridgeLog.length > 0,
     bridgeLog.split('\n').filter(Boolean).slice(0, 2).join(' | '));

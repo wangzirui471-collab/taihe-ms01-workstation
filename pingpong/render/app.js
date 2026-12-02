@@ -246,7 +246,6 @@
   function canReturn() {
     var rules = match.rules;
     return isPlaying && help.hidden && !match.autoServe &&
-      (input.assist || input.mode === 'keyboard') &&
       (rules.state === 'rally' || (input.assist && rules.server === 'ai' && (rules.state === 'ready' || rules.state === 'toss')));
   }
 
@@ -664,6 +663,7 @@
       var zoneName = out.stance ? '左中右'.charAt(out.stance.zone) + '区' : '';
       setText('s_tech', poseServe ? '发球 · ' + poseServeLabel + ' · 抛球后挥拍'
         : (label(out.target && out.target.technique) || '等待手部识别') + (zoneName ? ' · ' + zoneName : ''));
+      if (canReturn()) setText('hint', returnStatus || keyHint);
     } else {
       setText('hint', returnStatus || (canReturn() ? keyHint : 'WASD 走位 · J 正手 / K 反手'));
     }
@@ -695,8 +695,8 @@
     if (now < updateAt) return;
     updateAt = now + 110;
     var connection = pipe.status();
-    setText('s_link', usesSensor ? connection.connected ? '感知台已连接' : '等待感知台' : '模拟骨骼');
-    setText('s_frames', connection.frames + ' / ' + connection.ageMs + ' ms');
+    setText('s_link', usesSensor ? connection.text : '模拟骨骼');
+    setText('s_frames', connection.lastAt ? connection.frames + ' / ' + connection.ageMs + ' ms' : '—');
     setText('s_hand',(input.hand === 'left' ? '左手' : '右手')+
       (input.mode === 'pose' ? (out.hand?.ok ? ' · 有效点 '+out.hand.validCount+'/4' : ' · 未识别') : ''));
     var stanceReady = input.assist ? out.stanceReady : out.calibrated;
@@ -775,7 +775,8 @@
       }
     }
     var serveCmd = pipe.takeServe();
-    if (serveCmd && canServe()) {
+    // 操作员正在用键盘或触屏选旋转时，先完成这次选择。
+    if (serveCmd && !input.servePicking && canServe()) {
       if (input.assist) {
         if (match.requestServe(serveCmd.variant, [0, K.TABLE.HEIGHT, -1])) {
           toast(PP.court.SERVES[serveCmd.variant].label, '展手方向决定旋转');
@@ -794,7 +795,8 @@
     input.move[0] = V.clamp(Number(held('right'))-Number(held('left'))+stick.x,-1,1);
     input.move[1] = V.clamp(Number(held('down'))-Number(held('up'))+stick.y,-1,1);
     match.setPlayerControl(input);
-    var events = match.step(help.hidden && isPlaying && (!poseWaiting(out) || match.autoServe) ? dt : 0, out.target);
+    var explicitStroke = match.strokeRequest?.fromChord || match.stroke?.fromChord;
+    var events = match.step(help.hidden && isPlaying && (!poseWaiting(out) || match.autoServe || explicitStroke) ? dt : 0, out.target);
     var snapshot = match.snapshot();
     scene.setAim(isPlaying && input.mode === 'keyboard' && !input.assist ? aim : null);
     scene.update(snapshot, input.mode === 'pose' ? out : null, events, dt);

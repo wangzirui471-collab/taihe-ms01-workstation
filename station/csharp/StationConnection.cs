@@ -13,6 +13,80 @@ using System.Collections.Generic;
 using System.Windows.Forms;
 
 public partial class StationForm {
+    Task legacyReleaseTask;
+
+    internal static bool CanRetryCapture(int exitCode,string reason,string captureState){
+        if(exitCode==11)return false;
+        switch(reason){
+            case "device_not_found":
+            case "initialization_failed":
+            case "stream_failed":
+            case "stream_negotiation_failed":
+            case "capture_stalled":return true;
+            case "capture_exited":return captureState=="gave_up";
+        }
+        return String.IsNullOrEmpty(reason)&&captureState=="gave_up";
+    }
+
+    internal static int CaptureRetryDelay(int retries){return Math.Min(20000,2000*(1<<Math.Min(retries,4)));}
+
+    void CancelLegacyRetry(){
+        var retry=legacyRetryTimer;
+        legacyRetryTimer=null;
+        if(retry!=null){retry.Stop();retry.Dispose();}
+    }
+
+    void HandleLegacyExit(){
+        int code=legacyProc.ExitCode;
+        string folder=legacyDir;
+        string stats=ReadSharedText(Path.Combine(folder,"live_stats.json"));
+        Dictionary<string,object> result=null;
+        try{if(stats!=null)result=json.Deserialize<Dictionary<string,object>>(stats);}catch(ArgumentException){}
+        if(result==null)result=new Dictionary<string,object>();
+        string error=Value(result,"error","");
+        string reason=Value(result,"capture_failure_reason",null);
+        string captureState=Value(result,"capture_state",null);
+        Log("本机识别退出，代码 "+code+(error.Length==0?"":" · "+error));
+        UiLog("本机识别退出，代码 "+code+" · "+reason+" · "+folder);
+        StopLegacy();
+        if(closing)return;
+        if(!CanRetryCapture(code,reason,captureState)||legacyRetries>=60){
+            if(code==11)state.Text="相机已被另一实例使用";
+            else if(error.Length>0)state.Text=error;
+            return;
+        }
+        int delay=CaptureRetryDelay(legacyRetries++);
+        var retry=new System.Windows.Forms.Timer{Interval=delay};
+        legacyRetryTimer=retry;
+        connect.Enabled=false;disconnect.Enabled=true;role.Enabled=false;
+        state.Text=(error.Length==0?"相机未就绪":error)+" · "+(delay/1000)+" 秒后重试";
+        UiLog("相机自动重试（第 "+legacyRetries+" 次）"+CameraHint());
+        retry.Tick+=(s,e)=>{
+            if(legacyRetryTimer!=retry)return;
+            CancelLegacyRetry();
+            if(!closing)StartLegacyProcess();
+        };
+        retry.Start();
+    }
+
+    async void DisconnectCapture(){
+        if(busy||closing)return;
+        if(worker!=null){await StopWorker();return;}
+        CancelLegacyRetry();
+        if(legacyProc==null){ResetLegacyUi();return;}
+        busy=true;
+        disconnect.Enabled=false;
+        state.Text="正在断开并释放相机……";
+        var process=legacyProc;var job=legacyJob;var folder=legacyDir;
+        legacyProc=null;legacyJob=null;
+        legacyReleaseTask=Task.Run(()=>ReleaseLegacyProcess(process,job,folder));
+        try{await legacyReleaseTask;}
+        finally{
+            legacyReleaseTask=null;busy=false;
+            if(!closing)ResetLegacyUi();
+        }
+    }
+
     static string Q(string value){return "\""+value.Replace("\"","\\\"")+"\"";}
     static string LanOrigin(string value){
         var uri=new Uri(value.Trim().TrimEnd('/'),UriKind.Absolute);
@@ -24,7 +98,7 @@ public partial class StationForm {
         }return uri.GetLeftPart(UriPartial.Authority);
     }
     void StartWorker(){
-        if(worker!=null||busy)return;
+        if(worker!=null||legacyProc!=null||legacyRetryTimer!=null||busy||closing)return;
         try{
             lastError=null;
             bool server=role.SelectedIndex==1;

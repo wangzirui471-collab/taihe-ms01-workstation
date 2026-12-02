@@ -15,7 +15,7 @@ import json
 import time
 import socket
 import base64
-import struct
+from pose_pingpong import read_frame
 
 PORT = 8770
 for i, a in enumerate(sys.argv):
@@ -46,26 +46,14 @@ def ws_connect(port, timeout=6.0):
             raise RuntimeError("握手无响应")
         head += chunk
     if b"101" not in head.split(b"\r\n")[0]:
+        s.close()
         raise RuntimeError("握手失败: " + head.split(b"\r\n")[0].decode("latin1", "replace"))
-    return s
+    return s, bytearray(head.split(b"\r\n\r\n", 1)[1])
 
 
-def read_msg(sock):
-    h = sock.recv(2)
-    if len(h) < 2:
-        return None
-    ln = h[1] & 0x7F
-    if ln == 126:
-        ln = struct.unpack(">H", sock.recv(2))[0]
-    elif ln == 127:
-        ln = struct.unpack(">Q", sock.recv(8))[0]
-    data = b""
-    while len(data) < ln:
-        chunk = sock.recv(ln - len(data))
-        if not chunk:
-            return None
-        data += chunk
-    return data.decode("utf-8", "replace")
+def read_msg(sock, pending):
+    opcode, data = read_frame(sock, pending, max_length=1024 * 1024)
+    return None if opcode == 8 else data.decode("utf-8", "replace")
 
 
 def analyze(people):
@@ -74,7 +62,7 @@ def analyze(people):
         return 0, None, False
     best = None
     for p in people:
-        kp = p.get("pose33") or []
+        kp = p.get("pose33") or p.get("pose17") or []
         pts = [(q[0], q[1]) for q in kp if q and len(q) >= 3 and (q[0] or q[1])]
         if len(pts) < 4:
             continue
@@ -85,7 +73,7 @@ def analyze(people):
         area = w * h
         cx = (max(xs) + min(xs)) / 2
         cy = (max(ys) + min(ys)) / 2
-        cand = dict(pid=p.get("id"), n=len(pts), w=w, h=h, area=area,
+        cand = dict(pid=p.get("id"), n=len(pts), total=len(kp), w=w, h=h, area=area,
                     cx=cx, cy=cy, minx=min(xs), maxx=max(xs),
                     miny=min(ys), maxy=max(ys))
         if best is None or cand["area"] > best["area"]:
@@ -123,7 +111,7 @@ def main():
         while True:
             if sock is None:
                 try:
-                    sock = ws_connect(PORT)
+                    sock, pending = ws_connect(PORT)
                     print("  [已连上桥接 127.0.0.1:%d]" % PORT)
                 except Exception as e:
                     print("\n  [连不上桥接 127.0.0.1:%d] %s" % (PORT, e))
@@ -133,10 +121,8 @@ def main():
                     continue
 
             try:
-                txt = read_msg(sock)
-            except socket.timeout:
-                continue
-            except Exception:
+                txt = read_msg(sock, pending)
+            except (OSError, ValueError):
                 txt = None
 
             if txt is None:
@@ -155,9 +141,6 @@ def main():
                 continue
 
             frames += 1
-            if frames % 30 == 0:
-                last_ctr = j.get("sequence")
-
             n, best, is_human = analyze(j.get("people") or [])
 
             # 运动量：与上一帧中心点比较
@@ -168,6 +151,7 @@ def main():
                 last_ctr = c
             else:
                 motion = 0.0
+                last_ctr = None
 
             now = time.time()
             if is_human:
@@ -181,11 +165,13 @@ def main():
             fps = frames / el
             ts = time.strftime("%H:%M:%S")
 
-            if best is None:
+            if j.get("stale"):
+                line = "  %s  %s" % (ts, "等待骨骼输出" if j.get("bridge_state") == "waiting" else "骨骼输出已停更")
+            elif best is None:
                 line = "  %s  无人     帧率%.0f/s" % (ts, fps)
             elif is_human:
-                line = ("  %s  检测到人  关键点%2d/33  %s  身高%.0f%%宽%.0f%%  移动%.1f%%  帧率%.0f/s"
-                        % (ts, best["n"], where(best["cx"], best["cy"]),
+                line = ("  %s  检测到人  关键点%2d/%d  %s  身高%.0f%%宽%.0f%%  移动%.1f%%  帧率%.0f/s"
+                        % (ts, best["n"], best["total"], where(best["cx"], best["cy"]),
                            best["h"] * 100, best["w"] * 100, motion * 100, fps))
             else:
                 line = ("  %s  小目标   %2d点   %s  高%.0f%%宽%.0f%%（像椅子/静物）  帧率%.0f/s"
@@ -196,7 +182,9 @@ def main():
             sys.stdout.flush()
 
             # 结论行
-            if is_human and now - human_since > 0.6:
+            if j.get("stale"):
+                verdict = "  >>> 桥接在线，等待采集端继续写骨骼帧 <<<"
+            elif is_human and now - human_since > 0.6:
                 verdict = "  >>> 已检测到你，可以开始玩了 <<<"
             elif best is None:
                 verdict = "  >>> 画面里没有人。请站到相机正前方 1.5~2.5 米，上半身完整入镜 <<<"

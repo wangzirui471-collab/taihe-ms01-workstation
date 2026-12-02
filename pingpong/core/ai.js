@@ -1,16 +1,4 @@
-/* 体感乒乓 · 人机对手 + 发球求解
- *
- * 难度四档的核心差异是"对手发球球速"（水平分量 serveSpeed）：
- * 新手 5.0 / 普通 6.5 / 困难 8.0 / 魔鬼 9.5 m/s，单调递增。
- *
- * 为什么用水平速度而不是合速度：合法发球必须先落己方半台再弹起过网，
- * 这需要一定的向下分量；若把 4 m/s 当合速度，物理上根本过不了 15.25 cm 的网。
- * solveServe() 用真实动力学反解出垂直分量，保证"慢球"依然合法。
- *
- * 物理上限：实测合法发球水平速度约 10.5 m/s 封顶（2.74m 台 + 15.25cm 网），
- * 再快球必然飞出对方端线，无法完成"己方半台一跳 -> 对方半台二跳"。
- * 所以高速难度主要靠 returnSpeed / reaction / aimError / spin 拉开差距。
- */
+/* 体感乒乓 · 人机对手与低弧线发球求解 */
 ;(function (G) {
   'use strict';
   var NS = (G.PP = G.PP || {});
@@ -19,67 +7,18 @@
   var P = NS.paddle;
   var C = NS.court;
 
-  /* 搜索一个合法发球的出球向量：给定水平速度，反解垂直分量与发球点。
-   * 合法 = 事件序列 [bounce 发球方半台, bounce 对方半台]，中间无触网/出界。
-   */
   function solveServe(horizontalSpeed, server, opts) {
-    opts = opts || {};
     var sign = server === 'player' ? 1 : -1;
-    var ownSide = server === 'player' ? 'player' : 'ai';
-    var otherSide = server === 'player' ? 'ai' : 'player';
-    var contactY = K.TABLE.HEIGHT + K.BALL.RADIUS;
-    var netTop = K.TABLE.NET_TOP + K.BALL.RADIUS;
-    var e = K.BALL.RESTITUTION, g = K.G;
-    // 发球点可高于台面 0.28~0.52m（抛球后下落阶段的击球点）
-    var y0s = [K.TABLE.HEIGHT + 0.28, K.TABLE.HEIGHT + 0.40, K.TABLE.HEIGHT + 0.52];
-    var z0s = [1.40, 1.46, 1.52];
-    var vxs = [0, -0.25, 0.25];
-    var tried = 0;
-
-    // 用真实动力学验证事件序列（阻力/马格努斯/摩擦都在里面）
-    function verify(p, v) {
-      var ball = V.makeBall(p, v, [0, 0, 0], { lastTouch: server });
-      var seq = [], receiverDepth = 0;
-      for (var step = 0; step < 900 && ball.alive && seq.length < 2; step++) {
-        var evs = V.stepBall(ball, K.FIXED_DT);
-        for (var i = 0; i < evs.length; i++) {
-          var ev = evs[i];
-          if (ev.type === 'bounce') {
-            seq.push(ev.side);
-            if (seq.length === 2) receiverDepth = Math.abs(ev.p[2]);
-          }
-          else if (ev.type === 'net' || ev.type === 'out') return null;
-        }
-      }
-      return (seq.length >= 2 && seq[0] === ownSide && seq[1] === otherSide && receiverDepth >= (opts.minDepth || 0))
-        ? { p: p, v: v, seq: seq } : null;
-    }
-
-    /* 先用解析弹道做毫秒级预筛，只对少数候选跑完整积分。
-     * 水平速度越快，第一落点必须越靠近端线、向下分量越大，
-     * 球弹起后才有足够高度越过 15.25cm 的网 —— 这是真实发球的物理约束。
-     */
-    for (var yi = 0; yi < y0s.length; yi++) {
-      var y0 = y0s[yi], h = y0 - contactY;
-      for (var zi = 0; zi < z0s.length; zi++) {
-        var z0 = sign * z0s[zi];
-        var vz = -sign * horizontalSpeed;
-        for (var vy = -1.0; vy >= -18; vy -= 0.25) {
-          var disc = vy * vy + 2 * g * h;
-          if (disc < 0) continue;
-          var t1 = (vy + Math.sqrt(disc)) / g;      // 落到台面接触高度的时间
-          if (t1 <= 0 || t1 > 1.2) continue;
-          var z1 = z0 + vz * t1;                    // 第一落点
-          if (sign > 0 ? (z1 <= 0.10 || z1 > K.TABLE.HALF_L)
-                       : (z1 >= -0.10 || z1 < -K.TABLE.HALF_L)) continue;
-          var vy2 = -e * (vy - g * t1);              // 反弹后的上升速度
-          var t2 = Math.abs(z1) / Math.abs(vz);     // 从落点到球网的时间
-          var yNet = contactY + vy2 * t2 - 0.5 * g * t2 * t2;
-          if (yNet < netTop + 0.015) continue;      // 过不了网，跳过
-          for (var xi = 0; xi < vxs.length; xi++) {
-            var res = verify([0, y0, z0], [vxs[xi], vy, vz]);
-            if (res) return res;
-            if (++tried > 600) return null;
+    var receiver = server === 'player' ? 'ai' : 'player';
+    var spin = [0, 0, 0];
+    // 优先尝试靠近台面的击球点和较小的下压，实际落点由比赛物理判定。
+    for (var height of [.28, .34, .40]) {
+      for (var depth of [1.40, 1.46, 1.52]) {
+        var p = [0, K.TABLE.HEIGHT + height, sign * depth];
+        for (var vy = -.14; vy >= -4.62; vy -= .14) {
+          var v = [0, vy, -sign * horizontalSpeed];
+          if (C.validServeFlight(p, v, spin, server, opts?.minDepth)) {
+            return { p: p, v: v, seq: [server, receiver] };
           }
         }
       }
@@ -147,13 +86,7 @@
       return n * this.cfg.spin;
     }, this);
     var ball = V.makeBall(p, candidate, sidespin, { lastTouch: 'ai', serve: true });
-    var probe = V.makeBall(p, candidate, sidespin);
-    var bounces = [];
-    for (var t = 0; t < 1.5 && probe.alive && bounces.length < 2; t += 1 / 120) {
-      var events = V.stepBall(probe, 1 / 120);
-      for (var event of events) if (event.type === 'bounce') bounces.push(event.side);
-    }
-    if (bounces[0] !== 'ai' || bounces[1] !== 'player') {
+    if (!C.validServeFlight(p, candidate, sidespin, 'ai', gentle ? .87 : 0)) {
       ball = V.makeBall(s.p, s.v, [0, 0, 0], { lastTouch: 'ai', serve: true });
     }
     this.strokeFrom = V.copy3(ball.p);

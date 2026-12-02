@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const {chromium} = require(process.env.PLAYWRIGHT_PATH || 'playwright');
-const target = process.argv[2] || pathToFileURL(path.resolve(__dirname,'../index.html')).href;
+const target = process.argv[2] || pathToFileURL(path.resolve(__dirname,'../index.html')).href + '#local';
 const sizes = [
   {width:574,height:857,mobile:false},
   {width:390,height:844,mobile:true},
@@ -97,14 +97,14 @@ const sizes = [
         await page.waitForFunction(()=>returnHits[4]?.side==='forehand'&&returnHits[4]?.kind==='block'&&!returnHits[4].assisted);
         await page.keyboard.up('Space');
 
-        for (const [key,kind] of [['a','leftspin'],['d','rightspin']]) {
+        for (const [key,kind] of [['a','leftspin'],['d','rightspin'],['f','fast']]) {
           await page.evaluate(()=>__PP3D.match.reset('player'));
           await page.keyboard.down('Space');
           await page.keyboard.press(key);
           await page.keyboard.up('Space');
           await page.waitForFunction(kind=>__PP3D.match.autoServe?.kind===kind,kind);
         }
-        console.log('左右手正反手、连续按住空格、关闭辅助和左右侧旋发球通过浏览器按键实测');
+        console.log('左右手正反手、连续按住空格、关闭辅助、左右侧旋和快球发球通过浏览器按键实测');
       }
       cases.push(...await page.evaluate(() => {
         const {scene,match} = __PP3D;

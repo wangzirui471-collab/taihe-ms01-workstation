@@ -4073,17 +4073,17 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     },
     normal: {
       key: 'normal', label: '普通',
-      serveSpeed: 6.5, returnSpeed: 7.5, reaction: 0.30,
+      serveSpeed: 5.6, returnSpeed: 7.5, reaction: 0.30,
       aimError: 0.22, spin: 0.15, moveSpeed: 1.8, playerAimAssist: 0.18
     },
     hard: {
       key: 'hard', label: '困难',
-      serveSpeed: 8.0, returnSpeed: 10.0, reaction: 0.20,
+      serveSpeed: 6.15, returnSpeed: 10.0, reaction: 0.20,
       aimError: 0.12, spin: 0.45, moveSpeed: 2.6, playerAimAssist: 0.08
     },
     devil: {
       key: 'devil', label: '魔鬼',
-      serveSpeed: 9.5, returnSpeed: 14.5, reaction: 0.10,
+      serveSpeed: 6.7, returnSpeed: 14.5, reaction: 0.10,
       aimError: 0.05, spin: 0.85, moveSpeed: 3.6, playerAimAssist: 0.0
     }
   };
@@ -4909,7 +4909,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   var SERVES = {
     plain:    { label: '不转发球', speed: [4.3, 4.7, 4.0], spin: [0, 0, 0] },
     side:     { label: '侧旋发球', speed: [4.6, 4.2, 5.0], spin: [0, 98, 0] },
-    fast:     { label: '快球发球', speed: [7.4, 7.0, 6.6, 6.2, 5.9, 5.6], spin: [0, 0, 0] },
+    fast:     { label: '快球发球（不转）', speed: [6.8, 6.5, 6.2, 5.9, 5.6, 5.3], spin: [0, 0, 0] },
     topspin:  { label: '上旋发球', speed: [4.8, 4.3, 4.0], spin: [-125, 0, 0] },
     backspin: { label: '下旋发球', speed: [4.2, 4.6, 3.8], spin: [115, 0, 0] }
   };
@@ -4951,6 +4951,25 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     return { kind:kind, side:wing };
   }
 
+  function validServeFlight(from, velocity, spin, server, minDepth) {
+    var ball = V.makeBall(from, velocity, spin);
+    var receiver = server === 'player' ? 'ai' : 'player';
+    var ownBounce = false;
+    var maxHeight = T.HEIGHT + .40;
+    // 自己这侧弹起后也要限制球高，避免把砸台反弹成的高抛球判为快球。
+    for (var t = 0; t < 1.5 && ball.alive; t += K.FIXED_DT) {
+      var events = V.stepBall(ball, K.FIXED_DT);
+      if (ownBounce && ball.p[1] > maxHeight) return false;
+      for (var event of events) {
+        if (event.type !== 'bounce') return false;
+        if (ownBounce) return event.side === receiver && Math.abs(event.p[2]) >= (minDepth || 0);
+        if (event.side !== server) return false;
+        ownBounce = true;
+      }
+    }
+    return false;
+  }
+
   function serveFrom(from, aim, variant) {
     var profile = SERVES[variant];
     var spin = profile ? V.copy3(profile.spin) : [-16, V.clamp((aim[0] - from[0]) * 11, -14, 14), 0];
@@ -4960,21 +4979,12 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       var desiredX = V.clamp((aim[0] - from[0]) * speed / (from[2] + .69), -1.45, 1.45);
       var inwardX = -from[0] * speed * .39;
       for (var vx of [desiredX, inwardX, 0]) {
-        for (var vy = -.35; vy >= -17; vy -= .28) {
+        for (var vy = -.14; vy >= -4.62; vy -= .14) {
           var v = [vx, vy, -speed];
           var estimate = V.predictLanding(V.makeBall(from, v, spin), .7);
           if (!estimate || estimate.p[2] < .18 || estimate.p[2] > 1.374 ||
               Math.abs(estimate.p[0]) > T.HALF_W) continue;
-          var ball = V.makeBall(from, v, spin);
-          var first = false;
-          for (var t = 0; t < 1.8 && ball.alive; t += 1 / 120) {
-            var events = V.stepBall(ball, 1 / 120);
-            if (!events.length) continue;
-            if (events[0].type !== 'bounce') break;
-            if (first && events[0].side === 'ai') return { v: v, w: spin };
-            if (first || events[0].side !== 'player') break;
-            first = true;
-          }
+          if (validServeFlight(from, v, spin, 'player')) return { v: v, w: spin };
         }
       }
     }
@@ -5038,24 +5048,12 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     returnWing:returnWing, returnReach:returnReach, strokeWindup:strokeWindup,
     chooseAssistedStroke: chooseAssistedStroke, stance: stance, movePlayer: movePlayer, reachable: reachable,
     receiverReady: receiverReady, sampleContact: sampleContact, launchShot: launchShot,
-    serveFrom: serveFrom, applyShot: applyShot, classify: classify
+    serveFrom: serveFrom, validServeFlight: validServeFlight, applyShot: applyShot, classify: classify
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 </script>
 <script>
-/* 体感乒乓 · 人机对手 + 发球求解
- *
- * 难度四档的核心差异是"对手发球球速"（水平分量 serveSpeed）：
- * 新手 5.0 / 普通 6.5 / 困难 8.0 / 魔鬼 9.5 m/s，单调递增。
- *
- * 为什么用水平速度而不是合速度：合法发球必须先落己方半台再弹起过网，
- * 这需要一定的向下分量；若把 4 m/s 当合速度，物理上根本过不了 15.25 cm 的网。
- * solveServe() 用真实动力学反解出垂直分量，保证"慢球"依然合法。
- *
- * 物理上限：实测合法发球水平速度约 10.5 m/s 封顶（2.74m 台 + 15.25cm 网），
- * 再快球必然飞出对方端线，无法完成"己方半台一跳 -> 对方半台二跳"。
- * 所以高速难度主要靠 returnSpeed / reaction / aimError / spin 拉开差距。
- */
+/* 体感乒乓 · 人机对手与低弧线发球求解 */
 ;(function (G) {
   'use strict';
   var NS = (G.PP = G.PP || {});
@@ -5064,67 +5062,18 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   var P = NS.paddle;
   var C = NS.court;
 
-  /* 搜索一个合法发球的出球向量：给定水平速度，反解垂直分量与发球点。
-   * 合法 = 事件序列 [bounce 发球方半台, bounce 对方半台]，中间无触网/出界。
-   */
   function solveServe(horizontalSpeed, server, opts) {
-    opts = opts || {};
     var sign = server === 'player' ? 1 : -1;
-    var ownSide = server === 'player' ? 'player' : 'ai';
-    var otherSide = server === 'player' ? 'ai' : 'player';
-    var contactY = K.TABLE.HEIGHT + K.BALL.RADIUS;
-    var netTop = K.TABLE.NET_TOP + K.BALL.RADIUS;
-    var e = K.BALL.RESTITUTION, g = K.G;
-    // 发球点可高于台面 0.28~0.52m（抛球后下落阶段的击球点）
-    var y0s = [K.TABLE.HEIGHT + 0.28, K.TABLE.HEIGHT + 0.40, K.TABLE.HEIGHT + 0.52];
-    var z0s = [1.40, 1.46, 1.52];
-    var vxs = [0, -0.25, 0.25];
-    var tried = 0;
-
-    // 用真实动力学验证事件序列（阻力/马格努斯/摩擦都在里面）
-    function verify(p, v) {
-      var ball = V.makeBall(p, v, [0, 0, 0], { lastTouch: server });
-      var seq = [], receiverDepth = 0;
-      for (var step = 0; step < 900 && ball.alive && seq.length < 2; step++) {
-        var evs = V.stepBall(ball, K.FIXED_DT);
-        for (var i = 0; i < evs.length; i++) {
-          var ev = evs[i];
-          if (ev.type === 'bounce') {
-            seq.push(ev.side);
-            if (seq.length === 2) receiverDepth = Math.abs(ev.p[2]);
-          }
-          else if (ev.type === 'net' || ev.type === 'out') return null;
-        }
-      }
-      return (seq.length >= 2 && seq[0] === ownSide && seq[1] === otherSide && receiverDepth >= (opts.minDepth || 0))
-        ? { p: p, v: v, seq: seq } : null;
-    }
-
-    /* 先用解析弹道做毫秒级预筛，只对少数候选跑完整积分。
-     * 水平速度越快，第一落点必须越靠近端线、向下分量越大，
-     * 球弹起后才有足够高度越过 15.25cm 的网 —— 这是真实发球的物理约束。
-     */
-    for (var yi = 0; yi < y0s.length; yi++) {
-      var y0 = y0s[yi], h = y0 - contactY;
-      for (var zi = 0; zi < z0s.length; zi++) {
-        var z0 = sign * z0s[zi];
-        var vz = -sign * horizontalSpeed;
-        for (var vy = -1.0; vy >= -18; vy -= 0.25) {
-          var disc = vy * vy + 2 * g * h;
-          if (disc < 0) continue;
-          var t1 = (vy + Math.sqrt(disc)) / g;      // 落到台面接触高度的时间
-          if (t1 <= 0 || t1 > 1.2) continue;
-          var z1 = z0 + vz * t1;                    // 第一落点
-          if (sign > 0 ? (z1 <= 0.10 || z1 > K.TABLE.HALF_L)
-                       : (z1 >= -0.10 || z1 < -K.TABLE.HALF_L)) continue;
-          var vy2 = -e * (vy - g * t1);              // 反弹后的上升速度
-          var t2 = Math.abs(z1) / Math.abs(vz);     // 从落点到球网的时间
-          var yNet = contactY + vy2 * t2 - 0.5 * g * t2 * t2;
-          if (yNet < netTop + 0.015) continue;      // 过不了网，跳过
-          for (var xi = 0; xi < vxs.length; xi++) {
-            var res = verify([0, y0, z0], [vxs[xi], vy, vz]);
-            if (res) return res;
-            if (++tried > 600) return null;
+    var receiver = server === 'player' ? 'ai' : 'player';
+    var spin = [0, 0, 0];
+    // 优先尝试靠近台面的击球点和较小的下压，实际落点由比赛物理判定。
+    for (var height of [.28, .34, .40]) {
+      for (var depth of [1.40, 1.46, 1.52]) {
+        var p = [0, K.TABLE.HEIGHT + height, sign * depth];
+        for (var vy = -.14; vy >= -4.62; vy -= .14) {
+          var v = [0, vy, -sign * horizontalSpeed];
+          if (C.validServeFlight(p, v, spin, server, opts?.minDepth)) {
+            return { p: p, v: v, seq: [server, receiver] };
           }
         }
       }
@@ -5192,13 +5141,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       return n * this.cfg.spin;
     }, this);
     var ball = V.makeBall(p, candidate, sidespin, { lastTouch: 'ai', serve: true });
-    var probe = V.makeBall(p, candidate, sidespin);
-    var bounces = [];
-    for (var t = 0; t < 1.5 && probe.alive && bounces.length < 2; t += 1 / 120) {
-      var events = V.stepBall(probe, 1 / 120);
-      for (var event of events) if (event.type === 'bounce') bounces.push(event.side);
-    }
-    if (bounces[0] !== 'ai' || bounces[1] !== 'player') {
+    if (!C.validServeFlight(p, candidate, sidespin, 'ai', gentle ? .87 : 0)) {
       ball = V.makeBall(s.p, s.v, [0, 0, 0], { lastTouch: 'ai', serve: true });
     }
     this.strokeFrom = V.copy3(ball.p);
@@ -5430,7 +5373,9 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   Match.prototype.setPlayerTarget = function (target) { this.playerTarget = target; };
   Match.prototype.setPlayerControl = function (control) {
     if (!control || !this.control || this.control.mode !== control.mode || this.control.hand !== control.hand || this.control.assist !== control.assist) {
-      this.stroke = this.strokeRequest = this.returnChoice = null;
+      // 自动发球抛球后已经定好击球时间，切换操控时仍需完成这一拍。
+      if (!this.autoServe || !this.stroke?.serveType) this.stroke = null;
+      this.strokeRequest = this.returnChoice = null;
       this.assistGuide = null;
       this.assistScan = 0;
     }
@@ -5454,7 +5399,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
 
   Match.prototype.requestStroke = function (side, kind, aim, fromChord) {
     var canReplace = fromChord && (this.strokeRequest?.fromChord || (this.stroke?.fromChord && !this.stroke.checked));
-    if (!this.control || this.control.mode !== 'keyboard' || ((this.stroke || this.strokeRequest) && !canReplace) ||
+    if (!this.control || (this.control.mode !== 'keyboard' && !fromChord) || ((this.stroke || this.strokeRequest) && !canReplace) ||
         (this.rules.state !== 'toss' && this.rules.state !== 'rally') || (this.rules.state === 'toss' && this.rules.server !== 'player')) return false;
     this.stroke = null;
     this.strokeRequest = {
@@ -5852,7 +5797,9 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     var aiToss = rules.state === 'toss' && rules.server === 'ai';
     if (aiToss && this.aiDelivery) this._advanceAiServe(h,events);
 
-    if (this.control && (this.control.mode === 'keyboard' || this.control.assist || this.autoServe || this.stroke?.serveType)) {
+    // 主动按下组合键时只接管这一次挥拍，站位继续使用体感。
+    if (this.control && (this.control.mode === 'keyboard' || this.control.assist || this.autoServe || this.stroke?.serveType ||
+      this.strokeRequest?.fromChord || this.stroke?.fromChord)) {
       this._keyboardUpdate(h, events);
     } else {
       var target = this.playerTarget;
@@ -6585,8 +6532,13 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     if (!source) return;
     source.onData(function (raw) {
       if (self.source !== source) return;
-      self.connected = true;
-      self.statusText = source.label || '已连接';
+      self.connected = !raw.stale;
+      self.statusText = {
+        waiting: '桥接已连接 · 等待骨骼',
+        stale: '骨骼停更 · 等待恢复',
+        no_person: '红外在线 · 未识别到人',
+        tracking: '感知台已连接'
+      }[raw.bridge_state] || (raw.stale ? '骨骼停更 · 等待恢复' : source.label || '已连接');
       self._emit(raw);
     });
     source.onStatus(function (text, ok) {
@@ -6596,16 +6548,16 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     });
     source.start();
   };
-  // Pipeline holds the most recent valid frame briefly. Replayed frames cannot count as new calibration samples.
+  // 失去新骨骼时释放体感输入，保留断线或重连状态供页面显示。
   PoseHub.prototype.tick = function () {
-    if (Date.now() - this.lastAt >= this.holdMs) {
+    if (this.connected && Date.now() - this.lastAt >= this.holdMs) {
       this.connected = false;
       this.statusText = '等待感知台数据';
     }
   };
   PoseHub.prototype.status = function () {
     return { connected: this.connected, frames: this.frames,
-             ageMs: Date.now() - this.lastAt, text: this.statusText };
+             lastAt: this.lastAt, ageMs: this.lastAt ? Date.now() - this.lastAt : null, text: this.statusText };
   };
 
   /* ------------------------------------------------------------------ */
@@ -6616,6 +6568,7 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     this.cb = function () {};
     this.statusCb = function () {};
     this.retry = null;
+    this.watchdog = null;
     this.closed = false;
   }
   WebSocketSource.prototype.onData = function (cb) { this.cb = cb; };
@@ -6626,21 +6579,43 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       this.statusCb('浏览器不支持 WebSocket', false);
       return;
     }
+    this.stop();
     this.closed = false;
     var connect = function () {
+      self.retry = null;
       if (self.closed) return;
       try {
         var ws = new WebSocket(self.url);
         self.ws = ws;
-        ws.onopen = function () { self.statusCb('红外感知台 8770 已连接', true); };
+        function expectFrame() {
+          clearTimeout(self.watchdog);
+          self.watchdog = setTimeout(function () {
+            if (self.ws === ws) ws.close();
+          }, 5000);
+        }
+        expectFrame();
+        ws.onopen = function () {
+          if (self.ws !== ws) return;
+          expectFrame();
+          self.statusCb('桥接已连接 · 等待骨骼', false);
+        };
         ws.onmessage = function (e) {
-          try { self.cb(JSON.parse(e.data)); } catch (err) { /* 忽略坏帧 */ }
+          if (self.ws !== ws) return;
+          try {
+            var raw = JSON.parse(e.data);
+            if (!raw || !Array.isArray(raw.people)) return;
+            expectFrame();
+            self.cb(raw);
+          } catch (err) { /* 忽略坏帧 */ }
         };
         ws.onclose = function () {
+          if (self.ws !== ws) return;
+          clearTimeout(self.watchdog);
+          self.ws = null;
           self.statusCb('连接断开，重连中', false);
           if (!self.closed) self.retry = setTimeout(connect, 1000);
         };
-        ws.onerror = function () { try { ws.close(); } catch (err) {} };
+        ws.onerror = function () { if (self.ws === ws) ws.close(); };
       } catch (err) {
         self.statusCb('连接失败，重连中', false);
         self.retry = setTimeout(connect, 1000);
@@ -6650,8 +6625,11 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   };
   WebSocketSource.prototype.stop = function () {
     this.closed = true;
-    if (this.retry) clearTimeout(this.retry);
-    if (this.ws) { try { this.ws.close(); } catch (err) {} }
+    clearTimeout(this.retry);
+    clearTimeout(this.watchdog);
+    var ws = this.ws;
+    this.ws = null;
+    if (ws) ws.close();
   };
 
   /* ------------------------------------------------------------------ */
@@ -9815,7 +9793,6 @@ window.PP_ATHLETE_BODIES = {
   function canReturn() {
     var rules = match.rules;
     return isPlaying && help.hidden && !match.autoServe &&
-      (input.assist || input.mode === 'keyboard') &&
       (rules.state === 'rally' || (input.assist && rules.server === 'ai' && (rules.state === 'ready' || rules.state === 'toss')));
   }
 
@@ -10233,6 +10210,7 @@ window.PP_ATHLETE_BODIES = {
       var zoneName = out.stance ? '左中右'.charAt(out.stance.zone) + '区' : '';
       setText('s_tech', poseServe ? '发球 · ' + poseServeLabel + ' · 抛球后挥拍'
         : (label(out.target && out.target.technique) || '等待手部识别') + (zoneName ? ' · ' + zoneName : ''));
+      if (canReturn()) setText('hint', returnStatus || keyHint);
     } else {
       setText('hint', returnStatus || (canReturn() ? keyHint : 'WASD 走位 · J 正手 / K 反手'));
     }
@@ -10264,8 +10242,8 @@ window.PP_ATHLETE_BODIES = {
     if (now < updateAt) return;
     updateAt = now + 110;
     var connection = pipe.status();
-    setText('s_link', usesSensor ? connection.connected ? '感知台已连接' : '等待感知台' : '模拟骨骼');
-    setText('s_frames', connection.frames + ' / ' + connection.ageMs + ' ms');
+    setText('s_link', usesSensor ? connection.text : '模拟骨骼');
+    setText('s_frames', connection.lastAt ? connection.frames + ' / ' + connection.ageMs + ' ms' : '—');
     setText('s_hand',(input.hand === 'left' ? '左手' : '右手')+
       (input.mode === 'pose' ? (out.hand?.ok ? ' · 有效点 '+out.hand.validCount+'/4' : ' · 未识别') : ''));
     var stanceReady = input.assist ? out.stanceReady : out.calibrated;
@@ -10344,7 +10322,8 @@ window.PP_ATHLETE_BODIES = {
       }
     }
     var serveCmd = pipe.takeServe();
-    if (serveCmd && canServe()) {
+    // 操作员正在用键盘或触屏选旋转时，先完成这次选择。
+    if (serveCmd && !input.servePicking && canServe()) {
       if (input.assist) {
         if (match.requestServe(serveCmd.variant, [0, K.TABLE.HEIGHT, -1])) {
           toast(PP.court.SERVES[serveCmd.variant].label, '展手方向决定旋转');
@@ -10363,7 +10342,8 @@ window.PP_ATHLETE_BODIES = {
     input.move[0] = V.clamp(Number(held('right'))-Number(held('left'))+stick.x,-1,1);
     input.move[1] = V.clamp(Number(held('down'))-Number(held('up'))+stick.y,-1,1);
     match.setPlayerControl(input);
-    var events = match.step(help.hidden && isPlaying && (!poseWaiting(out) || match.autoServe) ? dt : 0, out.target);
+    var explicitStroke = match.strokeRequest?.fromChord || match.stroke?.fromChord;
+    var events = match.step(help.hidden && isPlaying && (!poseWaiting(out) || match.autoServe || explicitStroke) ? dt : 0, out.target);
     var snapshot = match.snapshot();
     scene.setAim(isPlaying && input.mode === 'keyboard' && !input.assist ? aim : null);
     scene.update(snapshot, input.mode === 'pose' ? out : null, events, dt);

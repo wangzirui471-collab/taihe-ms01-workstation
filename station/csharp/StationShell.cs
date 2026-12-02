@@ -403,29 +403,7 @@ public partial class StationForm {
         return new ProcessStartInfo("powershell","-NoProfile -NonInteractive -EncodedCommand "+encoded){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
     }
-    string LegacyRoot(){return Path.Combine(root,"legacy","MS01_Windows_Portable");}
     ProcessJob legacyJob;
-    void KillStaleLegacy(){
-        // A previous page may have died without closing its capture child; that
-        // child keeps the USB device, so the next start fails. Only processes
-        // whose command line or path points at this package are touched.
-        try{
-            string legacyRoot=LegacyRoot();
-            // Only the local viewer/capture pair owns the USB camera. Matching
-            // every python under the package would also kill a running GPU
-            // service or an annotation prefill job.
-            string query="Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -and $_.CommandLine -like '*"+legacyRoot+"*' -and $_.CommandLine -notlike '*--image*' -and ($_.CommandLine -like '*ms01_detail_viewer_v4.py*' -or $_.CommandLine -like '*portable_start.py*')) -or ($_.Name -in @('ms01_live_capture.exe','ms01_capture_win.exe') -and $_.ExecutablePath -like '*"+legacyRoot+"*') } | ForEach-Object { $_.ProcessId }";
-            var psi=PowerShellScript(query);
-            using(var queryProcess=Process.Start(psi)){
-                string ids=queryProcess.StandardOutput.ReadToEnd();queryProcess.WaitForExit(4000);
-                foreach(var part in ids.Split(new char[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
-                    int pid;if(int.TryParse(part.Trim(),out pid)){
-                        try{Process.Start(new ProcessStartInfo("taskkill","/T /F /PID "+pid){UseShellExecute=false,CreateNoWindow=true});Log("清理残留进程 "+pid);}catch(Exception){}
-                    }
-                }
-            }
-        }catch(Exception){}
-    }
     // The speed preset no longer picks a network: the model selectors in the
     // connect dialog do that, so "流畅" cannot silently swap the body model.
     string PerfPreset(out string poseScale,out string handEvery){
@@ -587,7 +565,13 @@ public partial class StationForm {
         }catch(Exception error){MessageBox.Show(error.Message,"导出");}
     }
     void StartLegacy(){
-        if(closing||legacyProc!=null||busy)return;
+        if(legacyRetryTimer!=null||legacyProc!=null||worker!=null||closing||busy)return;
+        legacyRetries=0;
+        StartLegacyProcess();
+    }
+
+    void StartLegacyProcess(){
+        if(closing||legacyProc!=null||worker!=null||busy)return;
         // ms01_open() has no arguments, so with two cameras attached the SDK
         // picks one and the operator cannot tell which. Refuse instead of
         // silently demoing the wrong device.
@@ -597,17 +581,17 @@ public partial class StationForm {
             MessageBox.Show(this,"检测到 "+attached.Count+" 台 MS01 相机：\n"+string.Join("\n",attached.ToArray())+
                 "\n\n厂商 SDK 的 ms01_open() 没有参数，无法指定打开哪一台，随机连上不算可用交付。\n请只保留一台连接（其余拔掉或在设备管理器里禁用），再点本机识别。",
                 "需要选择相机",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            ResetLegacyUi();
             return;
         }
-        if(attached.Count==0)UiLog("未检测到 MS01（VID_1D6B&PID_0102）：按 2 秒重试，插上即自动恢复");
+        if(attached.Count==0)UiLog("未检测到 MS01（VID_1D6B&PID_0102），等待 SDK 确认");
         UiLog("本机识别：开始");
-        KillStaleLegacy();
         try{
             string python=Path.Combine(root,"runtime","python.exe");
             string script=Path.Combine(root,"app","ms01_detail_viewer_v4.py");
             if(!File.Exists(python)||!File.Exists(script))
                 throw new Exception("找不到本机识别入口：\n"+script+"\n请确认 files 完整。");
-            legacyDir=Path.Combine(root,"outputs","local_"+DateTime.Now.ToString("HHmmss"));
+            legacyDir=Path.Combine(root,"outputs","local_"+DateTime.Now.ToString("yyyyMMdd_HHmmssfff"));
             Directory.CreateDirectory(legacyDir);
             try{File.Delete(Path.Combine(legacyDir,"stop.request"));}catch(Exception){}
             // 重连（相机掉线自动重试）时把录制意图重新写一遍：控制文件在新目录里。
@@ -666,18 +650,28 @@ public partial class StationForm {
             backendBadge.Set("后端 本机",Color.FromArgb(29,111,165));
             state.Text="旧版后端启动中……\n相机取流后显示骨骼与手指。";
             Log("启动旧版后端："+python);
-        }catch(Exception error){legacyProc=null;UiLog("本机识别失败："+error);Log(error.Message);MessageBox.Show(error.Message,"本机识别");}
+        }catch(Exception error){
+            StopLegacy();
+            UiLog("本机识别失败："+error);Log(error.Message);MessageBox.Show(error.Message,"本机识别");
+        }
     }
     void StopLegacy(){
-        if(legacyRetryTimer!=null){try{legacyRetryTimer.Stop();legacyRetryTimer.Dispose();}catch(Exception){}legacyRetryTimer=null;}
-        legacyRetryPending=false;
+        CancelLegacyRetry();
+        var release=legacyReleaseTask;
+        if(release!=null){try{release.Wait(8500);}catch(AggregateException){}}
         var process=legacyProc;legacyProc=null;
         var job=legacyJob;legacyJob=null;
-        // Ask the viewer to close the SDK device itself; a hard kill leaves the
-        // libusb handle wedged and the camera stops streaming until re-plugged.
+        ReleaseLegacyProcess(process,job,legacyDir);
+        if(!closing)ResetLegacyUi();
+    }
+
+    static void ReleaseLegacyProcess(Process process,ProcessJob job,string folder){
+        // 让采集进程先释放 SDK 句柄。强制结束会让部分设备直到重插才恢复。
         try{
-            if(legacyDir!=null){Directory.CreateDirectory(legacyDir);File.WriteAllText(Path.Combine(legacyDir,"stop.request"),"stop");}
-            if(process!=null){for(int i=0;i<12&&!process.HasExited;i++)System.Threading.Thread.Sleep(100);}
+            if(process!=null&&!process.HasExited){
+                if(folder!=null)File.WriteAllText(Path.Combine(folder,"stop.request"),"stop");
+                process.WaitForExit(6500);
+            }
         }catch(Exception){}
         if(job!=null){try{job.KillAll();}catch(Exception){}}
         try{if(process!=null&&!process.HasExited){
@@ -685,8 +679,10 @@ public partial class StationForm {
             process.WaitForExit(1200);}}catch(Exception){}
         try{if(process!=null)process.Dispose();}catch(Exception){}
         if(job!=null){try{job.Dispose();}catch(Exception){}}
+    }
+
+    void ResetLegacyUi(){
         legacyDir=null;lastLegacyStamp=DateTime.MinValue;
-        if(closing)return;   // 关闭途中不再碰控件
         ResetRecordingUi();
         connect.Enabled=true;disconnect.Enabled=false;role.Enabled=true;remote.Enabled=role.SelectedIndex==0;
         cameraIp.Enabled=role.SelectedIndex==0;provider.Enabled=true;fps.Enabled=role.SelectedIndex==0;token.Enabled=true;
@@ -1072,25 +1068,7 @@ public partial class StationForm {
     void RefreshLegacy(){
         if(legacyProc==null||legacyDir==null)return;
         if(legacyProc.HasExited){
-            int exitCode=legacyProc.ExitCode;
-            Log("本机识别退出，代码 "+exitCode);
-            StopLegacy();
-            // Camera missing or busy: retry on its own so a re-plug recovers
-            // without the operator pressing anything again.
-            if(legacyRetries<60&&!legacyRetryPending&&!closing){
-                legacyRetries++;legacyRetryPending=true;
-                UiLog("相机未就绪，2 秒后自动重试（第 "+legacyRetries+" 次）"+CameraHint());
-                var retry=new System.Windows.Forms.Timer{Interval=2000};
-                legacyRetryTimer=retry;
-                retry.Tick+=(s,e)=>{
-                    retry.Stop();retry.Dispose();
-                    bool current=legacyRetryTimer==retry;
-                    if(current)legacyRetryTimer=null;
-                    legacyRetryPending=false;
-                    if(current&&!closing)StartLegacy();
-                };
-                retry.Start();
-            }
+            HandleLegacyExit();
             return;
         }
         try{
@@ -1119,7 +1097,7 @@ public partial class StationForm {
                                     lastKeypoints=paired;
                                     if(rightPaneMode.SelectedIndex==1&&(depthView.Visible||DualPaneVisible()))RefreshSkeletonPane();
                                     lastLegacyStamp=stamp;lastVersion++;
-                                    if(legacyRetries!=0){legacyRetries=0;UiLog("相机已恢复，重试计数清零");}
+                                    if(!stale&&legacyRetries!=0){legacyRetries=0;UiLog("相机已恢复，重试计数清零");}
                                     NotePreview();
                                     shownPair=true;
                                 }

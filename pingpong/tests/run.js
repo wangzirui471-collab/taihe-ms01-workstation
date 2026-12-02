@@ -344,6 +344,51 @@ for (var preset of ['plain','side','fast','topspin','backspin']) {
   if (preset==='topspin') ok('上旋使用正确转向', served?.spin[0]<-100);
   if (preset==='backspin') ok('下旋使用相反转向', served?.spin[0]>100);
 }
+function openingServe(difficulty, server) {
+  var game = new PP.match.Match({difficulty,firstServer:server,rng:()=>.5});
+  game.setPlayerControl({mode:'keyboard',hand:'right',assist:true,autoServe:true,move:[0,0]});
+  if (server === 'player') game.requestServe(PP.court.serveVariant(new Set(['KeyF'])));
+  var launch, peak = 0, bounces = [], returned = false;
+  for (var tick = 0; tick < 720 && !returned; tick++) {
+    for (var e of game.step(K.FIXED_DT)) {
+      if (e.kind === 'serve' && e.by === server && !launch) launch = e;
+      if (launch && e.type === 'bounce') bounces.push(e.side);
+      if (launch && e.type === 'hit' && e.by !== server) returned = true;
+      if (e.type === 'point') return {launch,peak,bounces,returned};
+    }
+    if (launch && !returned) peak = Math.max(peak, game.ball.p[1]);
+  }
+  return {launch,peak,bounces,returned};
+}
+
+for (var level of K.DIFFICULTY_ORDER) {
+  var fastOpening = openingServe(level,'player');
+  ok(K.DIFFICULTY[level].label + '空格加 F 发低弧线无旋转快球，人机可接回',
+    fastOpening.launch?.serveType === 'fast' && fastOpening.launch.spin.every(s => s === 0) &&
+    fastOpening.peak <= K.TABLE.HEIGHT+.41 && fastOpening.bounces.slice(0,2).join('/') === 'player/ai' &&
+    fastOpening.returned, '最高点=' + fastOpening.peak.toFixed(2));
+  var aiOpening = openingServe(level,'ai');
+  ok(K.DIFFICULTY[level].label + '人机发球以低弧线先落己方再落对方',
+    !!aiOpening.launch && aiOpening.peak <= K.TABLE.HEIGHT+.41 && aiOpening.bounces.slice(0,2).join('/') === 'ai/player',
+    '最高点=' + aiOpening.peak.toFixed(2));
+}
+
+for (var change of [{assist:false}, {mode:'pose'}]) {
+  var changingServe = new PP.match.Match({difficulty:'novice',firstServer:'player',rng:()=>.5});
+  var control = {mode:'keyboard',hand:'right',assist:true,autoServe:false,move:[0,0]};
+  changingServe.setPlayerControl(control);
+  changingServe.requestServe('fast');
+  for (var tick = 0; tick < 120 && changingServe.rules.state !== 'toss'; tick++) {
+    changingServe.step(K.FIXED_DT);
+  }
+  var wasTossing = changingServe.rules.state === 'toss';
+  changingServe.setPlayerControl(Object.assign({},control,change));
+  var afterSwitch = playTicks(changingServe,150);
+  ok('已抛起的快球在' + (change.mode ? '切换输入方式' : '关闭自动接球') + '后照常发出',
+    wasTossing && afterSwitch.some(e => e.by === 'player' && e.serveType === 'fast') &&
+    afterSwitch.filter(e=>e.type==='bounce').slice(0,2).map(e=>e.side).join('/') === 'player/ai');
+}
+
 var standing = new PP.pipeline.Pipeline({match:assisted});
 var stanceOutput;
 for (var f=0;f<15;f++) {
@@ -549,6 +594,10 @@ playTicks(manualCorrected,4);
 ok('关闭辅助时，空格组合可在触球前纠正排队的挥拍方向',
   manualCorrected.requestStroke('forehand','block',null,true) &&
   firstReturn(manualCorrected).hit?.side==='forehand');
+var poseChord = incomingBall(.35, {mode:'pose'});
+poseChord.setPlayerControl({mode:'pose',hand:'right',assist:false,move:[0,0]});
+ok('体感已连接且关闭辅助时，键盘空格组合仍可接球',
+  poseChord.requestStroke('forehand','block',null,true) && firstReturn(poseChord).hit?.side==='forehand');
 var missedForehand = incomingBall(.45, {});
 missedForehand.queueReturn(court.returnVariant(modifiers('WA')));
 var miss = firstReturn(missedForehand);

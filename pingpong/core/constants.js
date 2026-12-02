@@ -76,17 +76,17 @@
     },
     normal: {
       key: 'normal', label: '普通',
-      serveSpeed: 6.5, returnSpeed: 7.5, reaction: 0.30,
+      serveSpeed: 5.6, returnSpeed: 7.5, reaction: 0.30,
       aimError: 0.22, spin: 0.15, moveSpeed: 1.8, playerAimAssist: 0.18
     },
     hard: {
       key: 'hard', label: '困难',
-      serveSpeed: 8.0, returnSpeed: 10.0, reaction: 0.20,
+      serveSpeed: 6.15, returnSpeed: 10.0, reaction: 0.20,
       aimError: 0.12, spin: 0.45, moveSpeed: 2.6, playerAimAssist: 0.08
     },
     devil: {
       key: 'devil', label: '魔鬼',
-      serveSpeed: 9.5, returnSpeed: 14.5, reaction: 0.10,
+      serveSpeed: 6.7, returnSpeed: 14.5, reaction: 0.10,
       aimError: 0.05, spin: 0.85, moveSpeed: 3.6, playerAimAssist: 0.0
     }
   };

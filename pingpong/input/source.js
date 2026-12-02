@@ -40,8 +40,13 @@
     if (!source) return;
     source.onData(function (raw) {
       if (self.source !== source) return;
-      self.connected = true;
-      self.statusText = source.label || '已连接';
+      self.connected = !raw.stale;
+      self.statusText = {
+        waiting: '桥接已连接 · 等待骨骼',
+        stale: '骨骼停更 · 等待恢复',
+        no_person: '红外在线 · 未识别到人',
+        tracking: '感知台已连接'
+      }[raw.bridge_state] || (raw.stale ? '骨骼停更 · 等待恢复' : source.label || '已连接');
       self._emit(raw);
     });
     source.onStatus(function (text, ok) {
@@ -51,16 +56,16 @@
     });
     source.start();
   };
-  // Pipeline holds the most recent valid frame briefly. Replayed frames cannot count as new calibration samples.
+  // 失去新骨骼时释放体感输入，保留断线或重连状态供页面显示。
   PoseHub.prototype.tick = function () {
-    if (Date.now() - this.lastAt >= this.holdMs) {
+    if (this.connected && Date.now() - this.lastAt >= this.holdMs) {
       this.connected = false;
       this.statusText = '等待感知台数据';
     }
   };
   PoseHub.prototype.status = function () {
     return { connected: this.connected, frames: this.frames,
-             ageMs: Date.now() - this.lastAt, text: this.statusText };
+             lastAt: this.lastAt, ageMs: this.lastAt ? Date.now() - this.lastAt : null, text: this.statusText };
   };
 
   /* ------------------------------------------------------------------ */
@@ -71,6 +76,7 @@
     this.cb = function () {};
     this.statusCb = function () {};
     this.retry = null;
+    this.watchdog = null;
     this.closed = false;
   }
   WebSocketSource.prototype.onData = function (cb) { this.cb = cb; };
@@ -81,21 +87,43 @@
       this.statusCb('浏览器不支持 WebSocket', false);
       return;
     }
+    this.stop();
     this.closed = false;
     var connect = function () {
+      self.retry = null;
       if (self.closed) return;
       try {
         var ws = new WebSocket(self.url);
         self.ws = ws;
-        ws.onopen = function () { self.statusCb('红外感知台 8770 已连接', true); };
+        function expectFrame() {
+          clearTimeout(self.watchdog);
+          self.watchdog = setTimeout(function () {
+            if (self.ws === ws) ws.close();
+          }, 5000);
+        }
+        expectFrame();
+        ws.onopen = function () {
+          if (self.ws !== ws) return;
+          expectFrame();
+          self.statusCb('桥接已连接 · 等待骨骼', false);
+        };
         ws.onmessage = function (e) {
-          try { self.cb(JSON.parse(e.data)); } catch (err) { /* 忽略坏帧 */ }
+          if (self.ws !== ws) return;
+          try {
+            var raw = JSON.parse(e.data);
+            if (!raw || !Array.isArray(raw.people)) return;
+            expectFrame();
+            self.cb(raw);
+          } catch (err) { /* 忽略坏帧 */ }
         };
         ws.onclose = function () {
+          if (self.ws !== ws) return;
+          clearTimeout(self.watchdog);
+          self.ws = null;
           self.statusCb('连接断开，重连中', false);
           if (!self.closed) self.retry = setTimeout(connect, 1000);
         };
-        ws.onerror = function () { try { ws.close(); } catch (err) {} };
+        ws.onerror = function () { if (self.ws === ws) ws.close(); };
       } catch (err) {
         self.statusCb('连接失败，重连中', false);
         self.retry = setTimeout(connect, 1000);
@@ -105,8 +133,11 @@
   };
   WebSocketSource.prototype.stop = function () {
     this.closed = true;
-    if (this.retry) clearTimeout(this.retry);
-    if (this.ws) { try { this.ws.close(); } catch (err) {} }
+    clearTimeout(this.retry);
+    clearTimeout(this.watchdog);
+    var ws = this.ws;
+    this.ws = null;
+    if (ws) ws.close();
   };
 
   /* ------------------------------------------------------------------ */

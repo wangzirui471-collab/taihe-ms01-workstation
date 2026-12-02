@@ -29,7 +29,7 @@ public partial class StationForm : Form {
     // 人体模型能填的槽位数（17/25/29/33）：关节数按它做分母
     int poseSlots=33;
     DateTime lastFpsAt=DateTime.MinValue,lastPreviewAt=DateTime.MinValue;
-    int legacyRetries; bool legacyRetryPending; bool closing; bool allowClose; bool shutdownRunning;
+    int legacyRetries; bool closing; bool allowClose; bool shutdownRunning;
     // bodyHasFace 语义（字段名沿用 bodyIsRtmw）：当前模型是否输出面部点。
     // 初值 true，否则启动后要等第一帧 live_stats 才允许画面部，前 1 秒脸是空的；
     // 若模型确实没有面部点，对应槽位全是 0，多允许一次也不会画出东西。
@@ -568,7 +568,7 @@ public partial class StationForm : Form {
         var fileMenu=new ToolStripMenuItem("文件");
         fileMenu.DropDownItems.Add("连接设备…",null,(s,e)=>ToggleDevicePanel());
         fileMenu.DropDownItems.Add("本机识别",null,(s,e)=>StartLegacy());
-        fileMenu.DropDownItems.Add("断开",null,(s,e)=>{if(worker!=null)StopWorker();else StopLegacy();});
+        fileMenu.DropDownItems.Add("断开",null,(s,e)=>DisconnectCapture());
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
         fileMenu.DropDownItems.Add("查看日志（程序内）",null,(s,e)=>ShowLogWindow());
         fileMenu.DropDownItems.Add("打开日志目录",null,(s,e)=>OpenFolder(legacyDir??output??Path.Combine(root,"outputs")));
@@ -823,7 +823,7 @@ public partial class StationForm : Form {
         Controls.Add(mainArea);Controls.Add(bottom);Controls.Add(top);
         StyleTabs();
         connect.Click+=(s,e)=>{bool server=role.SelectedIndex==1;if(server||remote.Text.Trim().Length>0)StartWorker();else StartLegacy();};
-        disconnect.Click+=(s,e)=>{if(legacyProc!=null)StopLegacy();else if(worker!=null)StopWorker();};
+        disconnect.Click+=(s,e)=>DisconnectCapture();
         role.SelectedIndexChanged+=(s,e)=>{bool server=role.SelectedIndex==1;remote.Enabled=!server;cameraIp.Enabled=!server;fps.Enabled=!server;if(server&&token.Text.Length<24)token.Text=Guid.NewGuid().ToString("N")+Guid.NewGuid().ToString("N");UpdateConnectLabel();};
         remote.TextChanged+=(s,e)=>UpdateConnectLabel();
         UpdateConnectLabel();
@@ -849,15 +849,16 @@ public partial class StationForm : Form {
             e.Cancel=true;                       // 先拦下，清理完再真正关
             if(shutdownRunning)return;           // 连点×不重复启动清理
             shutdownRunning=true;closing=true;
+            CancelLegacyRetry();
             try{tick.Stop();}catch(Exception){}
             // 立刻隐藏窗口：用户视角就是"关掉了"。清理在后台继续，进程稍后自行退出。
             try{Hide();}catch(Exception){}
             try{Text=Text+" - 正在关闭…";Enabled=false;}catch(Exception){}
-            // 兜底：清理超过 4.5 秒直接结束进程；子进程在作业对象里，会一起被带走。
+            // 窗口已经隐藏，给 SDK 留出正常关闭 USB 的时间。
             var killer=new System.Threading.Timer(_=>{
                 try{if(legacyJob!=null)legacyJob.KillAll();}catch(Exception){}
                 try{Environment.Exit(0);}catch(Exception){}
-            },null,4500,System.Threading.Timeout.Infinite);
+            },null,11000,System.Threading.Timeout.Infinite);
             System.Threading.ThreadPool.QueueUserWorkItem(_=>{
                 try{StopLegacy();}catch(Exception){}
                 try{StopBlocking();}catch(Exception){}

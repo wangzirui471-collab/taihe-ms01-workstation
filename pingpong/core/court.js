@@ -143,7 +143,7 @@
   var SERVES = {
     plain:    { label: '不转发球', speed: [4.3, 4.7, 4.0], spin: [0, 0, 0] },
     side:     { label: '侧旋发球', speed: [4.6, 4.2, 5.0], spin: [0, 98, 0] },
-    fast:     { label: '快球发球', speed: [7.4, 7.0, 6.6, 6.2, 5.9, 5.6], spin: [0, 0, 0] },
+    fast:     { label: '快球发球（不转）', speed: [6.8, 6.5, 6.2, 5.9, 5.6, 5.3], spin: [0, 0, 0] },
     topspin:  { label: '上旋发球', speed: [4.8, 4.3, 4.0], spin: [-125, 0, 0] },
     backspin: { label: '下旋发球', speed: [4.2, 4.6, 3.8], spin: [115, 0, 0] }
   };
@@ -185,6 +185,25 @@
     return { kind:kind, side:wing };
   }
 
+  function validServeFlight(from, velocity, spin, server, minDepth) {
+    var ball = V.makeBall(from, velocity, spin);
+    var receiver = server === 'player' ? 'ai' : 'player';
+    var ownBounce = false;
+    var maxHeight = T.HEIGHT + .40;
+    // 自己这侧弹起后也要限制球高，避免把砸台反弹成的高抛球判为快球。
+    for (var t = 0; t < 1.5 && ball.alive; t += K.FIXED_DT) {
+      var events = V.stepBall(ball, K.FIXED_DT);
+      if (ownBounce && ball.p[1] > maxHeight) return false;
+      for (var event of events) {
+        if (event.type !== 'bounce') return false;
+        if (ownBounce) return event.side === receiver && Math.abs(event.p[2]) >= (minDepth || 0);
+        if (event.side !== server) return false;
+        ownBounce = true;
+      }
+    }
+    return false;
+  }
+
   function serveFrom(from, aim, variant) {
     var profile = SERVES[variant];
     var spin = profile ? V.copy3(profile.spin) : [-16, V.clamp((aim[0] - from[0]) * 11, -14, 14), 0];
@@ -194,21 +213,12 @@
       var desiredX = V.clamp((aim[0] - from[0]) * speed / (from[2] + .69), -1.45, 1.45);
       var inwardX = -from[0] * speed * .39;
       for (var vx of [desiredX, inwardX, 0]) {
-        for (var vy = -.35; vy >= -17; vy -= .28) {
+        for (var vy = -.14; vy >= -4.62; vy -= .14) {
           var v = [vx, vy, -speed];
           var estimate = V.predictLanding(V.makeBall(from, v, spin), .7);
           if (!estimate || estimate.p[2] < .18 || estimate.p[2] > 1.374 ||
               Math.abs(estimate.p[0]) > T.HALF_W) continue;
-          var ball = V.makeBall(from, v, spin);
-          var first = false;
-          for (var t = 0; t < 1.8 && ball.alive; t += 1 / 120) {
-            var events = V.stepBall(ball, 1 / 120);
-            if (!events.length) continue;
-            if (events[0].type !== 'bounce') break;
-            if (first && events[0].side === 'ai') return { v: v, w: spin };
-            if (first || events[0].side !== 'player') break;
-            first = true;
-          }
+          if (validServeFlight(from, v, spin, 'player')) return { v: v, w: spin };
         }
       }
     }
@@ -272,6 +282,6 @@
     returnWing:returnWing, returnReach:returnReach, strokeWindup:strokeWindup,
     chooseAssistedStroke: chooseAssistedStroke, stance: stance, movePlayer: movePlayer, reachable: reachable,
     receiverReady: receiverReady, sampleContact: sampleContact, launchShot: launchShot,
-    serveFrom: serveFrom, applyShot: applyShot, classify: classify
+    serveFrom: serveFrom, validServeFlight: validServeFlight, applyShot: applyShot, classify: classify
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -213,4 +213,12 @@ class ServiceTests(ProtocolTests):
             self.assertEqual(int(image[:,640:].max()),0)
             self.assertTrue(json.loads((out/'keypoints.json').read_text())['stale'])
 
+    def test_capture_failure_distinguishes_stream_negotiation_and_invalid_arguments(self):
+        from capture_status import capture_failure
+        stream_err = capture_failure(3, '[MS01] device opened\nget stream ctrl failed: -51\n')
+        self.assertEqual(stream_err['reason'], 'stream_negotiation_failed')
+        self.assertIn('-51', stream_err['message'])
+        arg_err = capture_failure(2, 'unknown option --camera-fps')
+        self.assertEqual(arg_err['reason'], 'invalid_arguments')
+
 if __name__=='__main__':unittest.main()

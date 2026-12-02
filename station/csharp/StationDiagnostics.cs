@@ -267,6 +267,16 @@ public partial class StationForm {
         check("window_fits_screen",()=>Right<=workingArea.Right+2&&Bottom<=workingArea.Bottom+2&&Width<=workingArea.Width,
             "win="+Width+"x"+Height+" area="+workingArea.Width+"x"+workingArea.Height);
         check("camera_hint_text",()=>CameraHint().Length>8,"");
+        check("capture_retries_only_transient_failures",()=>CanRetryCapture(0,"stream_negotiation_failed","gave_up")&&
+            CanRetryCapture(0,"device_not_found","gave_up")&&!CanRetryCapture(11,null,"gave_up")&&
+            !CanRetryCapture(0,"invalid_arguments","gave_up")&&!CanRetryCapture(1,null,null),"");
+        check("capture_retry_delay_is_bounded",()=>CaptureRetryDelay(0)==2000&&CaptureRetryDelay(1)==4000&&CaptureRetryDelay(60)==20000,"");
+        check("capture_retry_can_be_cancelled",()=>{
+            legacyRetryTimer=new System.Windows.Forms.Timer{Interval=2000};
+            legacyRetryTimer.Start();
+            DisconnectCapture();
+            return legacyRetryTimer==null&&connect.Enabled&&!disconnect.Enabled;
+        },"");
         check("right_pane_options",()=>rightPaneMode.Items.Count==2,"");
         lastKeypoints=keypoints;
         rightPaneMode.SelectedIndex=1;

@@ -22,11 +22,16 @@ def same_hand_points(a,sa,b,sb):
 
 
 def load_models():
-    root=Path(__file__).resolve().parent
-    sys.path.insert(0,str(root/'hand21-deps'))
+    here=Path(__file__).resolve().parent
+    asset_env=os.environ.get('MS01_ASSET_ROOT')
+    roots=[Path(asset_env)] if asset_env else []
+    if here not in roots:roots.append(here)
+    for r in roots:
+        deps=r/'hand21-deps'
+        if deps.is_dir() and str(deps) not in sys.path:sys.path.insert(0,str(deps))
     import onnxruntime as ort
     from rtmlib import RTMDet,RTMPose
-    folder=root/'hand21-models'
+    folder=next((r/'hand21-models' for r in roots if (r/'hand21-models').is_dir()),here/'hand21-models')
     det_path=folder/'det/model.onnx'
     pose_path=folder/'pose/model.onnx'
     if not det_path.is_file():det_path=next((folder/'rtmdet_nano_8xb32-300e_hand-267f9c8f').rglob('*.onnx'))

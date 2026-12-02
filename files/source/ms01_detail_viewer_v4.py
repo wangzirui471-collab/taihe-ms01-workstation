@@ -815,6 +815,14 @@ def main():
         print('MS01 已在运行。请使用已有窗口，或关闭已有窗口后再启动。',flush=True)
         raise SystemExit(11)
     OUT.mkdir(parents=True, exist_ok=True)
+    mmap_writer = None
+    if not args.image:
+        try:
+            from preview_bus import PreviewWriter
+            mmap_writer = PreviewWriter(OUT/'preview.mmap', width=1280, height=480, allow_narrow=True)
+        except Exception:
+            mmap_writer = None
+    preview_interval = 1.0 / max(1, int(args.preview_fps or 30))
     records = OUT / 'person_records'
     records.mkdir(exist_ok=True)
     record_path = records / f'people_{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}.csv'
@@ -925,11 +933,18 @@ def main():
             scratch = tempfile.TemporaryDirectory(prefix='ms01-live-',dir=runtime)
             path = Path(scratch.name)/'latest.bin'
             capture_stop = Path(scratch.name)/'stop.request'
-            exe = ROOT/'windows_capture/ms01_capture_win.exe'
+            asset_root = Path(os.environ.get('MS01_ASSET_ROOT') or ROOT)
+            exe = asset_root / 'windows_capture/ms01_capture_win.exe'
+            if not exe.is_file():
+                exe = ROOT / 'windows_capture/ms01_capture_win.exe'
             capture_log = (OUT/'native_capture.log').open('w')
             def spawn_capture():
-                return subprocess.Popen([str(exe),str(exe.parent/'config/LensType'),str(path),
-                                          str(capture_stop),str(os.getpid()),'0',str(args.depth_scale_m or 0),str(args.camera_fps)],cwd=exe.parent,
+                command = [str(exe),str(exe.parent/'config/LensType'),str(path),
+                           str(capture_stop),str(os.getpid()),'0',str(args.depth_scale_m or 0)]
+                # 设备默认帧率不需要传参数，兼容早期未提供 FPS 参数的采集程序。
+                if args.camera_fps:
+                    command.append(str(args.camera_fps))
+                return subprocess.Popen(command,cwd=exe.parent,
                                          stdout=capture_log,stderr=subprocess.STDOUT,
                                          creationflags=subprocess.CREATE_NO_WINDOW)
             child = spawn_capture()
@@ -1122,7 +1137,16 @@ def main():
                         # helps nobody: hand over to the workstation's own retry,
                         # which pauses for two seconds and recovers on re-plug.
                         print(f'CAPTURE_GIVEUP restarts={capture_restarts} streak={quick_exit_streak} last={reason}',flush=True)
-                        stats.update(capture_state='gave_up',capture_error=reason)
+                        if exited:
+                            try:
+                                log=(OUT/'native_capture.log').read_text(errors='replace')[-16000:]
+                            except OSError:
+                                log=''
+                            failure=capture_failure(child.returncode,log)
+                        else:
+                            failure=dict(reason='capture_stalled',message=reason)
+                        stats.update(capture_state='gave_up',capture_error=reason,
+                                     capture_failure_reason=failure['reason'],error=failure['message'])
                         stopping=True
                         break
                     reopen_capture(reason)
@@ -1430,15 +1454,11 @@ def main():
                     write_json(evidence/'live_refined_hand.json',keypoints)
                     evidence_saved.add('aligned_hand')
                 now_save = time.monotonic()
-                # The page refreshes from this PNG; 1 Hz made the display look
-                # like 1 fps even when inference ran several times faster.
-                if args.image or now_save-last_preview_save >= .12:
-                    # Publish image and keypoints as one frame. Writing them on
-                    # separate cadences let the page draw a newer body under an
-                    # older skeleton, which looked like the skeleton lagging.
+                # 按 --preview-fps 发布预览（默认 30 Hz），优先写零拷贝共享内存 preview.mmap 避免 PNG 编解码拖慢帧率。
+                if args.image or now_save-last_preview_save >= preview_interval:
                     write_json(OUT/'latest_keypoints.json', keypoints)
                     published = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR) if args.raw_preview else canvas
-                    cv2.imwrite(str(OUT/'latest_preview.png'), published)
+                    colored = None
                     if args.depth_preview and sdk_depth is not None:
                         depth = sdk_depth.astype('float32')
                         valid = depth > 0
@@ -1449,11 +1469,17 @@ def main():
                             normalized = np.clip((depth - near) * (255.0 / span), 0, 255).astype('uint8')
                             colored = cv2.applyColorMap(normalized, cv2.COLORMAP_TURBO)
                             colored[~valid] = 0
-                            cv2.imwrite(str(OUT/'latest_depth.png'), colored)
-                            # Raw 16-bit depth (SDK units) feeds the cursor
-                            # readout and the known-distance calibration. RAW is
-                            # used over PNG so the UI gets exact uint16 values.
+                            cv2.imwrite(str(OUT/'latest_depth.png'), colored, [cv2.IMWRITE_PNG_COMPRESSION, 1])
                             sdk_depth.astype('<u2').tofile(str(OUT/'latest_depth16.raw'))
+                    if mmap_writer is not None and published is not None and published.shape[:2] == (480, 640):
+                        try:
+                            if colored is not None and colored.shape[:2] == (480, 640):
+                                mmap_writer.write(np.hstack((published, colored)), sequence)
+                            else:
+                                mmap_writer.write(published, sequence)
+                        except Exception:
+                            pass
+                    cv2.imwrite(str(OUT/'latest_preview.png'), published, [cv2.IMWRITE_PNG_COMPRESSION, 1])
                     write_json(OUT/'latest_publish.json', dict(sequence=int(sequence), stale=False,
                                                                keypoints='latest_keypoints.json',
                                                                preview='latest_preview.png',
@@ -1617,6 +1643,11 @@ def main():
                                                       saved_at=datetime.now().isoformat(timespec='milliseconds')))
         stats.update(running=False, stopped_at=datetime.now().isoformat())
         write_json(OUT/'live_stats.json', stats)
+        if mmap_writer is not None:
+            try:
+                mmap_writer.close()
+            except Exception:
+                pass
         if camera_session:camera_session.close()
 
 
