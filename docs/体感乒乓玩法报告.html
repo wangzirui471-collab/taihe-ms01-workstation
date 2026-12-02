@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>体感乒乓 3D 玩法报告</title>
+<style>
+  :root{
+    --ink:#1b1f24; --sub:#5b6672; --line:#d8dee6; --head:#eef2f6;
+    --accent:#0f6b63; --warn:#a4551a; --paper:#ffffff;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:#f4f6f8;color:var(--ink);
+    font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    font-size:10.5pt;line-height:1.75;-webkit-font-smoothing:antialiased;}
+  .page{width:210mm;min-height:297mm;margin:18px auto;background:var(--paper);
+    padding:20mm 20mm 16mm;box-shadow:0 2px 16px rgba(20,30,40,.10);}
+  h1{font-size:19pt;margin:0 0 4px;letter-spacing:.5px;}
+  .sub{color:var(--sub);font-size:9.5pt;margin:0 0 18px;}
+  .rule{height:2px;background:var(--accent);width:56px;margin:0 0 20px;}
+  h2{font-size:12.5pt;margin:24px 0 8px;padding-left:9px;border-left:3px solid var(--accent);}
+  h3{font-size:10.5pt;margin:16px 0 6px;color:var(--accent);}
+  p{margin:6px 0;}
+  ul,ol{margin:6px 0 6px 20px;padding:0;}
+  li{margin:3px 0;}
+  table{width:100%;border-collapse:collapse;margin:8px 0 12px;font-size:9.5pt;}
+  caption{caption-side:top;text-align:left;color:var(--sub);font-size:9pt;padding-bottom:4px;}
+  th,td{border-bottom:1px solid var(--line);padding:6px 8px;vertical-align:top;text-align:left;}
+  thead th{background:var(--head);border-top:1.6px solid #9aa7b4;border-bottom:1px solid #9aa7b4;font-weight:600;}
+  tbody tr:last-child td{border-bottom:1.6px solid #9aa7b4;}
+  td.n{white-space:nowrap;color:var(--sub);}
+  code{font-family:Consolas,"Courier New",monospace;font-size:9pt;background:#f0f3f7;padding:0 3px;border-radius:2px;}
+  .kv{display:grid;grid-template-columns:88px 1fr;gap:2px 12px;margin:8px 0;}
+  .kv dt{color:var(--sub);}
+  .kv dd{margin:0;}
+  .note{border-left:3px solid var(--warn);background:#fdf6ef;padding:8px 12px;margin:12px 0;font-size:9.5pt;color:#5a3a18;}
+  .tip{border-left:3px solid var(--accent);background:#f0f7f6;padding:8px 12px;margin:12px 0;font-size:9.5pt;}
+  .foot{margin-top:26px;border-top:1px solid var(--line);padding-top:8px;color:var(--sub);font-size:8.5pt;
+    display:flex;justify-content:space-between;}
+  .chip{display:inline-block;border:1px solid var(--line);border-radius:10px;padding:0 8px;font-size:8.5pt;color:var(--sub);margin-right:4px;}
+  @page{size:A4;margin:18mm 18mm;}
+  @media print{
+    body{background:#fff;font-size:10pt;}
+    .page{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;}
+    h2{page-break-after:avoid;}
+    table{page-break-inside:auto;}
+    tr{page-break-inside:avoid;}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1>体感乒乓 3D · 玩法报告</h1>
+  <p class="sub">运行载体：泰合 TH-MS01 红外感知台（Windows 端）　|　版本：v1.0　|　日期：2026-12-01</p>
+  <div class="rule"></div>
+
+  <p>这套东西是把感知台的骨骼识别结果直接当成球拍用。人站在摄像头前，手的位置就是拍面位置，手的挥动方式决定这一拍是挡、是拉、还是扣；换个方向展手，发出的球旋向也不同。屏幕里是一个第一人称视角的 3D 球台，对手由 AI 驱动。下面这份报告说明它怎么玩、每个动作对应什么球、判据是什么数值。</p>
+
+  <h2>一、三种进入方式</h2>
+  <table>
+    <caption>表 1　启动路径</caption>
+    <thead><tr><th style="width:26%">方式</th><th>操作</th><th style="width:26%">适用场景</th></tr></thead>
+    <tbody>
+      <tr><td>感知台入口</td><td>左侧导航栏点「乒乓」（第 7 项）</td><td>现场演示，一键进</td></tr>
+      <tr><td>启动脚本</td><td>双击 <code>files\pingpong\start_pingpong.cmd</code></td><td>感知台没开时单跑</td></tr>
+      <tr><td>浏览器直开</td><td><code>index.html#pose</code>（带 <code>#pose</code> 才是体感模式）</td><td>调试、投影</td></tr>
+    </tbody>
+  </table>
+  <p>脚本会自动做两件事：检查 8770 端口有没有骨骼转发服务，没有就拉起来；然后把浏览器用体感模式打开。这个 8770 和跑酷、体感射击用的 8765 是两套服务，互不干扰，也不抢相机——相机始终归感知台的「实时感知」页。</p>
+  <p class="note">前提：感知台要停在「实时感知」页并在采集，人能进画面。服务读的是 <code>outputs\local_*\latest_keypoints.json</code>，文件不存在就说明没有骨骼数据进来，画面里不会有反应。</p>
+
+  <h2>二、两种操控，两层难度</h2>
+  <p>操控分键盘和体感两套，接球分自动和手动两档，两个维度独立组合，一共四种玩法。</p>
+  <table>
+    <caption>表 2　操控组合</caption>
+    <thead><tr><th style="width:16%">维度</th><th style="width:22%">选项</th><th>行为</th></tr></thead>
+    <tbody>
+      <tr><td rowspan="2">输入</td><td>键鼠</td><td>WASD 或方向键走位，按键决定球种</td></tr>
+      <tr><td>体感</td><td>身体左右移动即走位，手臂挥动决定球种</td></tr>
+      <tr><td rowspan="2">接球</td><td>辅助（默认）</td><td>站到球的落点范围内就自动回球，挥拍只改球种</td></tr>
+      <tr><td>自主</td><td>必须真的把手挥到球上，拍面半径 8.5 cm，没碰到就是失误</td></tr>
+    </tbody>
+  </table>
+  <p>第一次进体感模式要先标定：站到台前正中，把持拍手自然抬起停 1 到 2 秒，界面上的进度条走完即可。标定解决两件事——把像素坐标换算成球场坐标，以及测出你的肩宽作为所有动作阈值的单位。换人、挪机位、改距离都要重标。</p>
+
+  <h2>三、键位</h2>
+  <table>
+    <caption>表 3　键盘映射（体感模式下走位键仍然有效，方便补位）</caption>
+    <thead><tr><th style="width:24%">按键</th><th>作用</th></tr></thead>
+    <tbody>
+      <tr><td class="n">W A S D / ↑ ↓ ← →</td><td>前后左右走位（两组等价）</td></tr>
+      <tr><td class="n">空格</td><td>挡球；发球阶段是发球</td></tr>
+      <tr><td class="n">空格 + ↑</td><td>拉球（上旋弧圈）</td></tr>
+      <tr><td class="n">空格 + ↓</td><td>切球（下旋）</td></tr>
+      <tr><td class="n">空格 + ← / →</td><td>选左侧来球 / 右侧来球（决定用正手还是反手接）</td></tr>
+      <tr><td class="n">空格 + F</td><td>扣杀</td></tr>
+      <tr><td class="n">J / K</td><td>自主模式下强制正手 / 反手</td></tr>
+      <tr><td class="n">V</td><td>切换视角</td></tr>
+      <tr><td class="n">H</td><td>说明面板</td></tr>
+    </tbody>
+  </table>
+
+  <h2>四、体感动作对应什么球</h2>
+  <p>判定用的是手腕相对肩中心的运动，单位是"肩宽"，所以离摄像头远近不影响判据；同时会滤掉整体走位，只留手臂自己的动作。每帧算一次速度，再按下面的优先级从上往下取第一个命中的。</p>
+  <table>
+    <caption>表 4　回球动作→球种（阈值以肩宽为单位，速度单位 肩宽/秒）</caption>
+    <thead><tr><th style="width:16%">动作</th><th style="width:12%">球种</th><th style="width:34%">判据</th><th>球的效果</th></tr></thead>
+    <tbody>
+      <tr><td>手停住或只有微动</td><td>挡球</td><td>以上都不满足时的兜底</td><td>3.9 m/s，旋转 17，弧线最平，最稳</td></tr>
+      <tr><td>向下挥</td><td>切球</td><td>竖直速度 ≤ −0.40，且竖直分量占合速度 ≥45%</td><td>3.65 m/s，下旋 −121，过网后往下扎</td></tr>
+      <tr><td>快速上挥 / 大幅上摆</td><td>扣杀</td><td>合速度 ≥1.52，或位移 &gt;0.205 且竖直速度 ≥0.30；反手侧放宽到 ≥1.02</td><td>10.6 m/s，旋转 25，弧线低平，对手最难接</td></tr>
+      <tr><td>横向快挥</td><td>快攻</td><td>水平速度 ≥0.55，且竖直分量 ≤ 水平分量的 78%</td><td>6.4 m/s，旋转 49，突然性强</td></tr>
+      <tr><td>缓慢上挥</td><td>弧圈</td><td>合速度 ≥0.30（未达到扣杀）</td><td>6.0 m/s，上旋 152，过网后前冲</td></tr>
+    </tbody>
+  </table>
+  <p>正反手不是靠按键选的，是看手腕在身体哪一侧：以肩中心为原点，分离阈值默认 −0.085 肩宽，并在每次标定后按你的实际击球点自适应（左右各留 0.055 的缓冲，避免在胸前反复横跳）。另外手掌朝向也会参与判断——掌心朝内、且手没伸到身体外侧超过 0.43 肩宽时，判为反手。</p>
+  <p class="tip">一句话记：<b>不动挡、下切、上拉、快挥扣、横挥攻；手在哪边就是哪只手。</b>动作保留 0.16 秒，所以挥拍可以比触球早一点，不用卡帧。</p>
+
+  <h2>五、发球：展手定旋</h2>
+  <p>轮到你发球时，用<b>非持拍手</b>把球向上抛；抛球过程里那只手相对身体往哪个方向展开，就发哪种旋。判据是抛球前 0.55 秒内手相对肩中心的位移，取最高点那一刻算，两个方向的阈值都是 0.2 个肩宽出头。</p>
+  <table>
+    <caption>表 5　展手方向→发球旋向</caption>
+    <thead><tr><th style="width:22%">展手方向</th><th style="width:20%">发球</th><th>旋转</th></tr></thead>
+    <tbody>
+      <tr><td>基本不动</td><td>不转发球</td><td>无旋转，落点最老实</td></tr>
+      <tr><td>向上</td><td>上旋发球</td><td>前冲强，接球容易出台</td></tr>
+      <tr><td>向下</td><td>下旋发球</td><td>过网后回缩，容易下网</td></tr>
+      <tr><td>向左</td><td>左侧旋发球</td><td>落台后向你的右侧拐</td></tr>
+      <tr><td>向右</td><td>右侧旋发球</td><td>落台后向你的左侧拐</td></tr>
+      <tr><td>左上 / 右上</td><td>上旋 + 侧旋</td><td>既前冲又侧拐</td></tr>
+      <tr><td>左下 / 右下</td><td>下旋 + 侧旋</td><td>既回缩又侧拐</td></tr>
+    </tbody>
+  </table>
+  <p>发球动作本身分两种走法：辅助模式下抛球即发，手势判完立刻出球；自主模式下抛球只是把球抛起来，还要再用持拍手真的挥一下击中它，抛球高度不足 16 cm 判违例。发球必须先落自己这半台、过网、再落对方半台，这条规则两种模式都查。</p>
+
+  <h2>六、规则与对手</h2>
+  <table>
+    <caption>表 6　赛制与强度</caption>
+    <thead><tr><th style="width:26%">项目</th><th>设定</th></tr></thead>
+    <tbody>
+      <tr><td>计分</td><td>11 分制，净胜 2 分；10:10 之后一分一轮换发球</td></tr>
+      <tr><td>发球轮换</td><td>每 2 分换发，界面右上角有发球方提示</td></tr>
+      <tr><td>球台</td><td>2.74 × 1.525 m，台高 0.76 m，网高 15.25 cm；40+ 球，直径 40 mm、2.7 g</td></tr>
+      <tr><td>球拍</td><td>有效击球半径 8.5 cm，恢复系数 0.88、摩擦 0.45（反胶）</td></tr>
+      <tr><td>可选球员</td><td>樊振东、马龙；对手：王楚钦、张本智和、奥恰洛夫、孙颖莎</td></tr>
+    </tbody>
+  </table>
+  <table>
+    <caption>表 7　四档难度（对手侧参数）</caption>
+    <thead><tr><th style="width:14%">难度</th><th>发球速度</th><th>回球速度</th><th>反应延迟</th><th>落点误差</th><th>主动旋转</th><th>玩家容错</th></tr></thead>
+    <tbody>
+      <tr><td>新手</td><td>5.0 m/s</td><td>5.5</td><td>0.45 s</td><td>0.35 m</td><td>0</td><td>+0.30</td></tr>
+      <tr><td>普通</td><td>6.5</td><td>7.5</td><td>0.30 s</td><td>0.22 m</td><td>0.15</td><td>+0.18</td></tr>
+      <tr><td>困难</td><td>8.0</td><td>10.0</td><td>0.20 s</td><td>0.12 m</td><td>0.45</td><td>+0.08</td></tr>
+      <tr><td>魔鬼</td><td>9.5</td><td>14.5</td><td>0.10 s</td><td>0.05 m</td><td>0.85</td><td>0</td></tr>
+    </tbody>
+  </table>
+
+  <h2>七、现场五步</h2>
+  <ol>
+    <li>开感知台，进「实时感知」，确认画面里人身上有骨架、状态是"在线"。</li>
+    <li>点左侧「乒乓」，等浏览器起来（第一次可能问是否允许本地页面，选允许）。</li>
+    <li>选球员、选对手、选难度；新手建议先开「自动接球」。</li>
+    <li>站到台前后正中，抬持拍手标定，进度满格再动。</li>
+    <li>走位用身体，击球用手臂。打完一局想换人，重新标定。</li>
+  </ol>
+  <table>
+    <caption>表 8　常见问题</caption>
+    <thead><tr><th style="width:30%">现象</th><th>原因与处理</th></tr></thead>
+    <tbody>
+      <tr><td>画面里人不动</td><td>8770 服务没起来，或 <code>latest_keypoints.json</code> 没更新。重开脚本，看黑窗口有没有报"端口已占用"。</td></tr>
+      <tr><td>动作判成挡球</td><td>挥得太小。判据以肩宽为单位，幅度要够 0.3 个肩宽才算拉球。</td></tr>
+      <tr><td>正反手乱跳</td><td>手老在胸前晃。击球点明确放到身体一侧，或重新标定让分离阈值对准你的站位。</td></tr>
+      <tr><td>发球旋向不对</td><td>展手幅度不够 0.2 个肩宽，或抛球后手才展开。要在抛球那一下之前就展开到位。</td></tr>
+      <tr><td>掉帧、卡顿</td><td>浏览器硬件加速关掉会掉到个位数帧。另外别同时开跑酷/射击，三个服务同跑会抢 GPU。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>八、已知限制</h2>
+  <ul>
+    <li>单目红外，深度靠肩宽估，人侧身 90° 时肩宽会缩，动作阈值会偏松，建议站位偏正面 30° 以内。</li>
+    <li>非持拍手被身体挡住时发球旋向会取不到，退回不转。</li>
+    <li>辅助模式的自动回球会替你补位，长期开着手感会退化，正式演示建议关掉。</li>
+    <li>场地要求：3 米内能站开、背景别有大面积热源（暖气、灯罩直射），否则容易多检人。</li>
+  </ul>
+
+  <div class="foot">
+    <span>体感乒乓 3D · 玩法报告</span>
+    <span>TH-MS01　2026-12-01</span>
+  </div>
+</div>
+</body>
+</html>

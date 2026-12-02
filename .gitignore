@@ -1,34 +1,34 @@
-# 编译产物
-*.exe
-*.obj
-*.pdb
-rebuilt/
-_release*/
-
-# 便携运行环境与依赖（体积大，不入库）
-files/runtime/
-files/app/
-files/outputs/
-files/config/
-files/verification/
+# 运行时与依赖（体积大，不入库）
+runtime/
+app/
 gpu-deps/
-pose-win-deps/
-hand21-deps/
-mpl-cache/
+outputs/
+*.exe
+*.dll
+*.pyd
+
+# 模型权重
+*.pt
+*.onnx
+*.engine
+*.pth
+
+# Python
 __pycache__/
 *.py[cod]
+.venv/
+venv/
 
-# 模型权重（受上游许可约束，需自行获取）
-*.task
-*.onnx
-body-gpu-models/
-hand21-models/
+# 编辑器与临时
+.vscode/
+.idea/
+*.log
+*.tmp
+~$*
+.DS_Store
+Thumbs.db
 
-# 现场数据
-*.raw
-*.png.orig
-files/annotation_project/
-Taihe_Annotation_*/
-
-# 交接上下文只留本地，不入库
-AI交接上下文.md
+# 备份文件
+*.bak
+*.bak_*
+*.old.html
