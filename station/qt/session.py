@@ -23,15 +23,17 @@ TRANSIENT_CAPTURE_REASONS = frozenset({
     "capture_stalled",
 })
 
-# 17 点为主（优先选择本机存在的可用模型）
+# 支持 17 点 / 18 点与 26 点骨骼模型（优先选择本机存在的可用模型）
 BODY_MODELS = [
     ("yolo_coco", "YOLO26n 17 点", ("app/yolo26n-pose.onnx",)),
+    ("rtmpose26", "RTMPose 21 点（去脸部·含头与脚部）", ("body26",)),
     ("yolo_ir", "YOLO 红外 17 点", ("app/ir_v4.onnx",)),
     ("yolo_coco_ft", "YOLO26s 微调 17 点", ("app/yolo26s_ir_ft.onnx",)),
     ("yolo", "YOLO26s 18 点", ("app/ir18_real_fp32.onnx",)),
 ]
 BODY_MODELS_EN = {
     "yolo_coco": "YOLO26n 17-pt",
+    "rtmpose26": "RTMPose 21-pt (Head+Feet)",
     "yolo_ir": "YOLO IR 17-pt",
     "yolo_coco_ft": "YOLO26s Fine-tuned 17-pt",
     "yolo": "YOLO26s 18-pt",
@@ -247,6 +249,9 @@ def check_model_ready(runtime_dir, rel_paths):
     base = Path(runtime_dir)
     if not rel_paths:
         return True
+    if rel_paths == ("body26",):
+        body26_root = base / "app" / "body26-models"
+        return (body26_root / "det" / "model.onnx").is_file() and (body26_root / "pose" / "model.onnx").is_file()
     if rel_paths == ("hand21",):
         # 兼容 app/hand21-models/det+pose 与 rtmdet/rtmpose 嵌套 end2end.onnx
         hand_root = base / "app" / "hand21-models"
@@ -286,6 +291,8 @@ def lan_origin(value):
 
 def body_model_args(runtime_dir, model_key):
     app = Path(runtime_dir) / "app"
+    if model_key == "rtmpose26":
+        return ["--pose-backend", "rtmpose26", "--pose-model", str(app / "body26-models")]
     mapping = {
         "yolo": "ir18_real_fp32.onnx",
         "yolo_ir": "ir_v4.onnx",

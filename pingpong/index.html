@@ -4042,6 +4042,20 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     L_KNEE: 13, R_KNEE: 14, L_ANKLE: 15, R_ANKLE: 16
   };
 
+  // RTMPose Halpe26 扩展下标（5..16 与 COCO 对齐，屏蔽 0..4 五官点，保留 17 头部与 20..25 脚部）
+  var HALPE26 = {
+    HEAD: 17, NECK: 18, PELVIS: 19,
+    L_BIG_TOE: 20, R_BIG_TOE: 21, L_SMALL_TOE: 22, R_SMALL_TOE: 23,
+    L_HEEL: 24, R_HEEL: 25
+  };
+  var HALPE26_ACTIVE = [
+    17, 18,
+    5, 6, 7, 8, 9, 10,
+    19, 11, 12,
+    13, 14, 15, 16,
+    20, 21, 22, 23, 24, 25
+  ];
+
   // MediaPipe 33 -> COCO 17
   var MAP33_TO17 = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
@@ -4093,6 +4107,8 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     TABLE: TABLE,
     BALL: BALL,
     COCO: COCO,
+    HALPE26: HALPE26,
+    HALPE26_ACTIVE: HALPE26_ACTIVE,
     MAP33_TO17: MAP33_TO17,
     HAND: HAND,
     DIFFICULTY: DIFFICULTY,
@@ -5914,6 +5930,14 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   }
 
   function personDepth(person) {
+    if (Array.isArray(person.range26) && person.range26.length >= 26) {
+      var vals26 = [];
+      for (var k = 5; k < 26; k++) {
+        var v26 = rangeValue(person.range26[k]);
+        if (v26 !== null && isFinite(v26)) vals26.push(v26);
+      }
+      if (vals26.length) return median(vals26);
+    }
     var ranges = person.range33 || person.range17 || person.range || [];
     var vals = [];
     for (var i = 0; i < ranges.length; i++) {
@@ -5923,7 +5947,45 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     return median(vals);
   }
 
+  function to26(person, mirror) {
+    var arr = person && person.pose26;
+    if (!Array.isArray(arr) || arr.length < 26) return null;
+    var out = [];
+    for (var i = 0; i < 26; i++) {
+      // 屏蔽 0..4 面部五官点，仅保留 17 头部点与 5..25 躯干四肢脚部 21 点
+      if (i <= 4) {
+        out.push([0, 0, 0]);
+        continue;
+      }
+      var a = arr[i];
+      if (!a) return null;
+      var x = Number(a[0]), y = Number(a[1]);
+      var confAt = a.length >= 4 ? 3 : 2;
+      var c = a.length > confAt ? Number(a[confAt]) : 1.0;
+      if (mirror) x = 1 - x;
+      out.push([x, y, isFinite(c) ? c : 1.0]);
+    }
+    return out;
+  }
+
+  function toRanges26(person) {
+    var r = (person && (person.range26 || person.range)) || [];
+    var out = [];
+    for (var i = 0; i < 26; i++) {
+      if (i <= 4) {
+        out.push(null);
+        continue;
+      }
+      out.push(i < r.length ? rangeValue(r[i]) : null);
+    }
+    return out;
+  }
+
   function to17(person, mirror) {
+    if (Array.isArray(person.pose26) && person.pose26.length >= 26) {
+      var p26 = to26(person, mirror);
+      return p26 ? p26.slice(0, 17) : null;
+    }
     var p17 = person.pose17 || person.keypoints;
     var arr, idx, confAt;
     if (Array.isArray(p17) && p17.length >= 17 && p17.length < 33) {
@@ -5989,10 +6051,14 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       : pickNearest(people, now, opts);
     if (!target) return { ok: false, reason: 'no_target', t: now };
 
-    var use33 = Array.isArray(target.pose33) && target.pose33.length >= 33;
-    var pose = to17(target, !!(opts.mirror || opts.flipX));
+    var use26 = Array.isArray(target.pose26) && target.pose26.length >= 26;
+    var use33 = !use26 && Array.isArray(target.pose33) && target.pose33.length >= 33;
+    var flip = !!(opts.mirror || opts.flipX);
+    var pose26 = use26 ? to26(target, flip) : null;
+    var pose = pose26 ? pose26.slice(0, 17) : to17(target, flip);
     if (!pose) return { ok: false, reason: 'bad_pose', t: now };
-    var ranges = toRanges(target, use33);
+    var ranges26 = pose26 ? toRanges26(target) : null;
+    var ranges = ranges26 ? ranges26.slice(0, 17) : toRanges(target, use33);
 
     var hands = {};
     var hs = raw.hands21 || [];
@@ -6028,6 +6094,9 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       depth: personDepth(target),
       pose17: pose,
       ranges: ranges,
+      pose26: pose26,
+      ranges26: ranges26,
+      skeletonMode: pose26 ? 'rtmpose21' : 'body17',
       hands: hands,
       mirror: !!opts.mirror
     };
@@ -6036,7 +6105,9 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
   NS.frame = {
     parseFrame: parseFrame,
     to17: to17,
+    to26: to26,
     toRanges: toRanges,
+    toRanges26: toRanges26,
     personDepth: personDepth,
     pickNearest: pickNearest,
     rangeValue: rangeValue,
@@ -6372,11 +6443,24 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
 
   function conf(pose, i) { return pose[i] && pose[i][2] > 0.15; }
 
+  function avgValidPoints(pose, indices) {
+    var sx = 0, sy = 0, n = 0;
+    for (var i = 0; i < indices.length; i++) {
+      var pt = pose[indices[i]];
+      if (pt && pt[2] > 0.15 && isFinite(pt[0]) && isFinite(pt[1]) && (pt[0] !== 0 || pt[1] !== 0)) {
+        sx += pt[0]; sy += pt[1]; n++;
+      }
+    }
+    return n ? [sx / n, sy / n] : null;
+  }
+
   BodyTracker.prototype.read = function (frame, calib, dt) {
     var empty = { ok: false, leanX: 0, leanForward: 0, weightShift: 0,
-                  stanceOffset: [0, 0, 0], arm: null };
+                  stanceOffset: [0, 0, 0], arm: null, skeletonMode: 'body17' };
     if (!frame || !frame.ok || !frame.pose17) return empty;
     var p = frame.pose17, C = K.COCO;
+    var p26 = frame.pose26 || null, H = K.HALPE26 || {};
+    var skeletonMode = p26 ? 'rtmpose21' : 'body17';
     if (!conf(p, C.L_SHOULDER) || !conf(p, C.R_SHOULDER) ||
         !conf(p, C.L_HIP) || !conf(p, C.R_HIP)) return empty;
 
@@ -6387,11 +6471,22 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     var sw = Math.max(0.05, Math.hypot(
       p[C.L_SHOULDER][0] - p[C.R_SHOULDER][0],
       p[C.L_SHOULDER][1] - p[C.R_SHOULDER][1]));
+
+    var neckPt = (p26 && H.NECK !== undefined && conf(p26, H.NECK)) ? p26[H.NECK] : null;
+    var pelvisPt = (p26 && H.PELVIS !== undefined && conf(p26, H.PELVIS)) ? p26[H.PELVIS] : null;
+    var headPt = (p26 && H.HEAD !== undefined && conf(p26, H.HEAD)) ? p26[H.HEAD] : null;
+    var feetCenter = p26
+      ? (avgValidPoints(p26, [20, 21, 22, 23, 24, 25]) || avgValidPoints(p26, [15, 16]))
+      : avgValidPoints(p, [C.L_ANKLE, C.R_ANKLE]);
+
+    if (neckPt) sc = [sc[0] * 0.65 + neckPt[0] * 0.35, sc[1] * 0.65 + neckPt[1] * 0.35];
+    if (pelvisPt) hc = [hc[0] * 0.55 + pelvisPt[0] * 0.45, hc[1] * 0.55 + pelvisPt[1] * 0.45];
     var torsoX = sc[0] - hc[0];
     var torsoY = sc[1] - hc[1];
 
-    // 前倾：肩深度相对髋深度变近 = 身体往前压
+    // 前倾：肩深度相对髋深度变近 = 身体往前压（21 点模式结合颈部与骨盆深度更抗抖）
     var r = frame.ranges || [];
+    var r26 = frame.ranges26 || [];
     function avg2(a, b) {
       var x = r[a], y = r[b];
       if (x === null || x === undefined || y === null || y === undefined) return null;
@@ -6400,6 +6495,12 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
     }
     var dS = avg2(C.L_SHOULDER, C.R_SHOULDER);
     var dH = avg2(C.L_HIP, C.R_HIP);
+    if (p26 && H.NECK !== undefined && typeof r26[H.NECK] === 'number' && isFinite(r26[H.NECK])) {
+      dS = dS !== null ? (dS * 0.65 + r26[H.NECK] * 0.35) : r26[H.NECK];
+    }
+    if (p26 && H.PELVIS !== undefined && typeof r26[H.PELVIS] === 'number' && isFinite(r26[H.PELVIS])) {
+      dH = dH !== null ? (dH * 0.55 + r26[H.PELVIS] * 0.45) : r26[H.PELVIS];
+    }
     var depthDelta = (dS !== null && dH !== null) ? (dH - dS) : null;
     if (this.baseTorso === null) { this.baseTorso = [torsoX, torsoY]; this.baseDepth = depthDelta; }
 
@@ -6441,12 +6542,13 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       wrist: conf(p, side.w) ? toWorld(p[side.w]) : null
     };
 
-    if (!this.feetBase) this.feetBase = { x: hc[0], y: hc[1], depth: dH, shoulder: sw };
+    var walkX = (p26 && feetCenter) ? (hc[0] * 0.65 + feetCenter[0] * 0.35) : hc[0];
+    if (!this.feetBase) this.feetBase = { x: walkX, y: hc[1], depth: dH, shoulder: sw };
     var baseFeet = this.feetBase;
     var depthMove = dH !== null && baseFeet.depth !== null
       ? (dH - baseFeet.depth) * (baseFeet.depth > 20 ? 0.001 : 1)
       : (baseFeet.shoulder / sw - 1) * 1.4;
-    var delta = [hc[0] - baseFeet.x, 0];
+    var delta = [walkX - baseFeet.x, 0];
     var rel = delta[0] / Math.max(0.05, baseFeet.shoulder);
     this.lastRel = rel;
 
@@ -6481,7 +6583,12 @@ body.lobby #brand,body.lobby #top,body.lobby #bottom,body.lobby #hint,body.lobby
       weightShift: (p[C.L_HIP][0] - p[C.R_HIP][0]) / sw,
       stanceOffset: V.copy3(this.smoothStance),
       shoulderWidth: sw, shoulderCenter: sc, hipCenter: hc,
-      arm: arm
+      arm: arm,
+      skeletonMode: skeletonMode,
+      head: headPt ? headPt.slice(0, 2) : null,
+      neck: neckPt ? neckPt.slice(0, 2) : null,
+      pelvis: pelvisPt ? pelvisPt.slice(0, 2) : null,
+      feetCenter: feetCenter
     };
   };
 
@@ -10256,7 +10363,8 @@ window.PP_ATHLETE_BODIES = {
     if (now < updateAt) return;
     updateAt = now + 110;
     var connection = pipe.status();
-    setText('s_link', usesSensor ? connection.text : '模拟骨骼');
+    var skelSuffix = out.frame?.skeletonMode === 'rtmpose21' ? ' · RTMPose 21点' : '';
+    setText('s_link', (usesSensor ? connection.text : '模拟骨骼') + skelSuffix);
     setText('s_frames', connection.lastAt ? connection.frames + ' / ' + connection.ageMs + ' ms' : '—');
     setText('s_hand',(input.hand === 'left' ? '左手' : '右手')+
       (input.mode === 'pose' ? (out.hand?.ok ? ' · 有效点 '+out.hand.validCount+'/4' : ' · 未识别') : ''));
@@ -10304,7 +10412,8 @@ window.PP_ATHLETE_BODIES = {
       return {
         ready: true, lobby: !isPlaying, view: scene.view, frame: frameCount, score: match.rules.score,
         state: match.rules.state, webgl: true, three: window.THREE.REVISION,
-        humanVisible: scene.ai.root.visible, ballVisible: scene.ballMesh.visible
+        humanVisible: scene.ai.root.visible, ballVisible: scene.ballMesh.visible,
+        skeletonMode: pipe.lastOut?.frame?.skeletonMode || 'body17'
       };
     }
   };

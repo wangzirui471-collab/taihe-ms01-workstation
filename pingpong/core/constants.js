@@ -45,6 +45,20 @@
     L_KNEE: 13, R_KNEE: 14, L_ANKLE: 15, R_ANKLE: 16
   };
 
+  // RTMPose Halpe26 扩展下标（5..16 与 COCO 对齐，屏蔽 0..4 五官点，保留 17 头部与 20..25 脚部）
+  var HALPE26 = {
+    HEAD: 17, NECK: 18, PELVIS: 19,
+    L_BIG_TOE: 20, R_BIG_TOE: 21, L_SMALL_TOE: 22, R_SMALL_TOE: 23,
+    L_HEEL: 24, R_HEEL: 25
+  };
+  var HALPE26_ACTIVE = [
+    17, 18,
+    5, 6, 7, 8, 9, 10,
+    19, 11, 12,
+    13, 14, 15, 16,
+    20, 21, 22, 23, 24, 25
+  ];
+
   // MediaPipe 33 -> COCO 17
   var MAP33_TO17 = [0, 2, 5, 7, 8, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
@@ -96,6 +110,8 @@
     TABLE: TABLE,
     BALL: BALL,
     COCO: COCO,
+    HALPE26: HALPE26,
+    HALPE26_ACTIVE: HALPE26_ACTIVE,
     MAP33_TO17: MAP33_TO17,
     HAND: HAND,
     DIFFICULTY: DIFFICULTY,

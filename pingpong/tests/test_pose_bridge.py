@@ -42,6 +42,20 @@ class BridgeTest(unittest.TestCase):
     def test_coco17_person_is_not_filtered_out(self):
         self.assertGreater(bridge.person_height(bridge.mock_frame(0)["people"][0]), 0.33)
 
+    def test_pose26_no_face_person_height_and_mock_frame(self):
+        pkt = bridge.mock_frame(0, pose26=True)
+        person = pkt["people"][0]
+        self.assertEqual(len(person["pose26"]), 26)
+        self.assertTrue(all(pt == [0.0, 0.0, 0.0, 0.0] for pt in person["pose26"][:5]))
+        self.assertGreater(bridge.person_height(person), 0.33)
+        with tempfile.TemporaryDirectory() as directory:
+            fast = Path(directory) / "latest_pose_fast.json"
+            fast.write_text(json.dumps(pkt), encoding="utf-8")
+            reader = bridge.PoseFeed(file=fast)
+            out = reader.read()
+            self.assertEqual(out["bridge_state"], "tracking")
+            self.assertEqual(len(out["people"][0]["pose26"]), 26)
+
     def test_new_live_output_wins_over_old_fast_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

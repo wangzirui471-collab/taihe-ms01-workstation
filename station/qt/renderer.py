@@ -26,8 +26,38 @@ BODY17_EDGES = (
     (11, 13), (13, 15), (12, 14), (14, 16),
 )
 
-_LEFT_INDICES = frozenset((1, 3, 5, 7, 9, 11, 13, 15))
-_RIGHT_INDICES = frozenset((2, 4, 6, 8, 10, 12, 14, 16))
+BODY26_NAMES = BODY17_NAMES + (
+    "头部", "颈部", "骨盆",
+    "左大趾", "右大趾", "左小趾", "右小趾", "左脚跟", "右脚跟",
+)
+
+BODY26_NAMES_EN = BODY17_NAMES_EN + (
+    "Head", "Neck", "Pelvis",
+    "L-BigToe", "R-BigToe", "L-SmallToe", "R-SmallToe", "L-Heel", "R-Heel",
+)
+
+# 屏蔽 0–4 五官点，只保留 17 头部点与 20 个躯干/四肢/脚部点（共 21 点，按自上而下顺序展示）
+BODY26_DISPLAY_INDICES = (
+    17, 18,
+    5, 6, 7, 8, 9, 10,
+    19, 11, 12,
+    13, 14, 15, 16,
+    20, 21, 22, 23, 24, 25,
+)
+
+BODY26_EDGES = (
+    (17, 18), (18, 19), (5, 18), (6, 18), (11, 19), (12, 19),
+    (5, 6), (5, 11), (6, 12), (11, 12),
+    (5, 7), (7, 9), (6, 8), (8, 10),
+    (11, 13), (13, 15), (12, 14), (14, 16),
+    (15, 20), (15, 22), (15, 24), (20, 22), (24, 20),
+    (16, 21), (16, 23), (16, 25), (21, 23), (25, 21),
+)
+
+_LEFT_INDICES = frozenset((1, 3, 5, 7, 9, 11, 13, 15, 20, 22, 24))
+_RIGHT_INDICES = frozenset((2, 4, 6, 8, 10, 12, 14, 16, 21, 23, 25))
+_AXIS26_INDICES = frozenset((17, 18, 19))
+_FOOT26_INDICES = frozenset((20, 21, 22, 23, 24, 25))
 
 HAND_EDGES = (
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -55,6 +85,16 @@ def extract_pose17(person):
         ranges = [raw_ranges[i] if i < len(raw_ranges) else {} for i in BODY17_FROM_33]
         return pose, ranges
     return raw_pose, raw_ranges
+
+
+def extract_pose_display(person):
+    """提取用于界面渲染和关节表的骨骼数组与测距：存在 pose26 时返回 26 点，否则回退 17 点。"""
+    if isinstance(person, dict) and isinstance(person.get("pose26"), list) and len(person["pose26"]) >= 26:
+        pose = person["pose26"][:26]
+        ranges = person.get("range26") or []
+        return pose, ranges[:26], 26
+    pose17, ranges17 = extract_pose17(person)
+    return pose17, ranges17, 17
 
 
 def range_reason_text(key, lang="zh"):
@@ -137,7 +177,11 @@ def compute_joint_angles(pose17, min_conf=0.35, lang="zh"):
 
 
 def _edge_colors(a, b):
-    """按左右肢体与躯干配色：左肢冰青、右肢翡翠青、躯干天青蓝。"""
+    """按中轴、脚部与左右肢体配色：中轴青绿、脚部暖橙、左肢冰青、右肢翡翠青、躯干天青蓝。"""
+    if a in _AXIS26_INDICES or b in _AXIS26_INDICES:
+        return G.QColor(16, 185, 129, 95), G.QColor(52, 211, 153)
+    if a in _FOOT26_INDICES or b in _FOOT26_INDICES:
+        return G.QColor(249, 115, 22, 95), G.QColor(251, 146, 60)
     if a in _LEFT_INDICES or b in _LEFT_INDICES:
         if a in _RIGHT_INDICES or b in _RIGHT_INDICES:
             return G.QColor(56, 189, 248, 85), G.QColor(56, 189, 248)
@@ -148,7 +192,7 @@ def _edge_colors(a, b):
 
 
 def draw_skeleton_overlay(base_image, keypoints, conf_threshold=0.5, face_mode=1, mirror=False, rotate_180=False):
-    """在红外原图或黑底图像上同步翻转并叠加立体霓虹 17 点人体骨骼与 21 点手部骨骼。"""
+    """在红外原图或黑底图像上同步翻转并叠加立体霓虹 17/26 点人体骨骼与 21 点手部骨骼。"""
     if base_image is None or base_image.isNull():
         return G.QImage()
     flip_h = bool(rotate_180) ^ bool(mirror)
@@ -175,18 +219,19 @@ def draw_skeleton_overlay(base_image, keypoints, conf_threshold=0.5, face_mode=1
         return C.QPointF(x * width, y * height)
 
     for person in people:
-        pose, _ranges = extract_pose17(person)
+        pose, _ranges, kpt_count = extract_pose_display(person)
         if not pose:
             continue
+        edges = BODY26_EDGES if kpt_count == 26 else BODY17_EDGES
         visible = []
         for row in pose:
             conf = float(row[3]) if len(row) >= 4 else 1.0
             visible.append(conf >= conf_threshold and (row[0] != 0 or row[1] != 0))
 
         # 先画外层霓虹光晕，再画高饱和芯线，形成强立体景深感
-        for a, b in BODY17_EDGES:
+        for a, b in edges:
             if a < len(pose) and b < len(pose) and visible[a] and visible[b]:
-                if face_mode == 0 and (a <= 4 or b <= 4):
+                if (kpt_count == 26 or face_mode == 0) and (a <= 4 or b <= 4):
                     continue
                 p1, p2 = norm_xy(pose[a]), norm_xy(pose[b])
                 glow_col, core_col = _edge_colors(a, b)
@@ -198,13 +243,19 @@ def draw_skeleton_overlay(base_image, keypoints, conf_threshold=0.5, face_mode=1
         for idx, row in enumerate(pose):
             if not visible[idx]:
                 continue
-            if face_mode == 0 and idx <= 4:
+            if (kpt_count == 26 or face_mode == 0) and idx <= 4:
                 continue
             p = norm_xy(row)
-            r = 3.2 if idx <= 4 else 4.4
+            r = 3.2 if idx <= 4 else (4.6 if idx in _AXIS26_INDICES else 4.2)
             if idx <= 4:
                 core = G.QColor(224, 242, 254)
                 halo = G.QColor(56, 189, 248, 95)
+            elif idx in _FOOT26_INDICES:
+                core = G.QColor(251, 146, 60)
+                halo = G.QColor(249, 115, 22, 105)
+            elif idx in _AXIS26_INDICES:
+                core = G.QColor(110, 231, 183)
+                halo = G.QColor(16, 185, 129, 105)
             elif idx in _RIGHT_INDICES:
                 core = G.QColor(52, 211, 153)
                 halo = G.QColor(52, 211, 153, 95)

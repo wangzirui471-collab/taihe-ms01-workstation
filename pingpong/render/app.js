@@ -695,7 +695,8 @@
     if (now < updateAt) return;
     updateAt = now + 110;
     var connection = pipe.status();
-    setText('s_link', usesSensor ? connection.text : '模拟骨骼');
+    var skelSuffix = out.frame?.skeletonMode === 'rtmpose21' ? ' · RTMPose 21点' : '';
+    setText('s_link', (usesSensor ? connection.text : '模拟骨骼') + skelSuffix);
     setText('s_frames', connection.lastAt ? connection.frames + ' / ' + connection.ageMs + ' ms' : '—');
     setText('s_hand',(input.hand === 'left' ? '左手' : '右手')+
       (input.mode === 'pose' ? (out.hand?.ok ? ' · 有效点 '+out.hand.validCount+'/4' : ' · 未识别') : ''));
@@ -743,7 +744,8 @@
       return {
         ready: true, lobby: !isPlaying, view: scene.view, frame: frameCount, score: match.rules.score,
         state: match.rules.state, webgl: true, three: window.THREE.REVISION,
-        humanVisible: scene.ai.root.visible, ballVisible: scene.ballMesh.visible
+        humanVisible: scene.ai.root.visible, ballVisible: scene.ballMesh.visible,
+        skeletonMode: pipe.lastOut?.frame?.skeletonMode || 'body17'
       };
     }
   };

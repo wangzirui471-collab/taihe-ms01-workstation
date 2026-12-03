@@ -178,6 +178,7 @@ class DetailEngine:
         self.pose_backend=pose_backend
         self.yolo_body=None
         self.body_ir_tone=False
+        self.last_pose26_by_id={}
         self.hand21_backend=None
         if hand_backend=='rtmpose' and self.enable_hands:
             from rtm_hand21 import RTMHand21
@@ -196,12 +197,16 @@ class DetailEngine:
         def base(name):
             return python.BaseOptions(model_asset_buffer=(ROOT/name).read_bytes(),
                                       delegate=python.BaseOptions.Delegate.CPU)
-        if pose_backend in ('yolo','rtmw'):
+        if pose_backend in ('yolo','rtmw','rtmpose26'):
             # Body points come from an exported ONNX model; MediaPipe pose is not
             # loaded at all, so a missing/failed model cannot silently fall back.
             if pose_backend=='rtmw':
                 from gpu_body import RtmwBody
                 self.yolo_body=RtmwBody(max_people=max_people,required_hits=1,threshold=pose_detection_conf)
+                self.body_ir_tone=True
+            elif pose_backend=='rtmpose26':
+                from rtmpose26_body import RtmBody26
+                self.yolo_body=RtmBody26(root=pose_model,threshold=pose_detection_conf,max_people=max_people,required_hits=1)
                 self.body_ir_tone=True
             else:
                 from yolo_body import YoloBody
@@ -381,6 +386,7 @@ class DetailEngine:
         candidates = []
         leg_info = []
         model_poses=[]
+        raw_source_ids=[]
         source_names=[]
         state_names=[]
         for index,array in enumerate(arrays):
@@ -391,11 +397,15 @@ class DetailEngine:
                 candidates.append((arr, detection))
                 leg_info.append(info)
                 model_poses.append(raw_array.copy())
+                raw_source_ids.append(id(raw_array))
                 source_names.append(self.last_body_backend)
                 state_names.append(analysis['state'])
         ids = self.tracker.update([d for _, d in candidates], time.monotonic())
         self.last_leg_refinement = dict(zip(ids, leg_info))
         self.last_model_poses=dict(zip(ids,model_poses))
+        pose26_map=getattr(getattr(self,'yolo_body',None),'last_pose26_by_array_id',None) or {}
+        self.last_pose26_by_id={pid:pose26_map[src_id].copy()
+                                 for pid,src_id in zip(ids,raw_source_ids) if src_id in pose26_map}
         people = [(pid, arr, det) for pid, (arr, det) in zip(ids, candidates)]
         self.last_body_sources=dict(zip(ids,source_names))
         self.last_body_states=dict(zip(ids,state_names))
@@ -732,10 +742,10 @@ def main():
     parser.add_argument('--keep-seconds',type=float,default=2.0,help='Tracker keeps an ID this long across dropouts')
     parser.add_argument('--hold-ms',type=int,default=800,help='Keep a just-lost body visible this long (0 disables); drawn as HOLD, never exported')
     parser.add_argument('--hand-hits',type=int,choices=(1,2,3),default=2,help='Consecutive hand detections before a hand is reported (IR hands flicker; 1 shows them immediately)')
-    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw'),default='auto',
-                        help='Body keypoint backend. mediapipe = current pipeline; yolo = exported ONNX pose model')
+    parser.add_argument('--pose-backend',choices=('auto','mediapipe','yolo','rtmw','rtmpose26'),default='auto',
+                        help='Body keypoint backend. mediapipe = current pipeline; yolo = exported ONNX pose model; rtmpose26 = Halpe26 26-point ONNX')
     parser.add_argument('--pose-model',type=Path,
-                        help='ONNX pose model for --pose-backend yolo (17-point COCO baseline or 33-point project model)')
+                        help='ONNX pose model for --pose-backend yolo (or model folder for rtmpose26)')
     parser.add_argument('--pose-landmarker',choices=('lite','full','heavy'),default='full',
                         help='MediaPipe pose model: lite is fastest, heavy is slowest')
     parser.add_argument('--pose-conf',type=float,default=.4,help='pose detection + presence threshold (0-1)')
@@ -781,6 +791,7 @@ def main():
             print('GPU_POLICY hands mediapipe -> rtmpose (MediaPipe is CPU-only)',flush=True)
     if args.hand_backend=='rtmpose':TITLE='MS01 | SDK DEPTH 6 PREVIEW | Body33 + Hand21 + Session IDs'
     if args.pose_backend=='yolo':TITLE='MS01 | BODY ONNX '+(args.pose_model.stem if args.pose_model else '')+' | Hand21 + Memory IDs'
+    if args.pose_backend=='rtmpose26':TITLE='MS01 | RTMPose Body26 + Hand21'
     if args.depth_scale_m is not None and (not np.isfinite(args.depth_scale_m) or args.depth_scale_m<=0):
         parser.error('--depth-scale-m must be positive and finite')
     if args.depth_scale_verified and args.depth_scale_m is None:
@@ -789,7 +800,7 @@ def main():
     if args.export_hz<=0:parser.error('--export-hz must be positive')
     if args.pose_backend=='yolo' and not args.pose_model:
         parser.error('--pose-backend yolo requires --pose-model <path.onnx>')
-    if args.pose_model and not args.pose_model.is_file():
+    if args.pose_model and not (args.pose_model.exists() if args.pose_backend=='rtmpose26' else args.pose_model.is_file()):
         parser.error(f'pose model not found: {args.pose_model}')
     for name in ('pose_conf','pose_tracking','hand_conf','duplicate_iou'):
         if not 0<=getattr(args,name)<=1:parser.error(f'--{name.replace("_","-")} must be within 0..1')
@@ -1317,6 +1328,8 @@ def main():
                 quality=ir_quality(raw)
                 range_by_id={pid:body_ranges(arr,sdk_depth,sdk_scale,sdk_confidence,
                     excluded_indices=engine.last_body_stability.get(pid,{}).get('changed_indices',[])) for pid,arr,_ in people}
+                pose26_by_id=dict(getattr(engine,'last_pose26_by_id',{}))
+                range26_by_id={pid:body_ranges(arr26,sdk_depth,sdk_scale,sdk_confidence) for pid,arr26 in pose26_by_id.items()}
                 frames += 1
                 completed_at=time.monotonic()
                 body_updates.observe(frames,completed_at)
@@ -1331,14 +1344,17 @@ def main():
                     now_hold = time.monotonic()
                     current_ids = set(pid for pid, _, _ in people)
                     for pid, arr, det in people:
-                        hold_cache[pid] = (arr, det, now_hold)
+                        hold_cache[pid] = (arr, det, now_hold, pose26_by_id.get(pid), range26_by_id.get(pid))
                     for pid in list(hold_cache):
                         if pid in current_ids:
                             continue
-                        arr, det, seen = hold_cache[pid]
+                        arr, det, seen, held_p26, held_r26 = hold_cache[pid]
                         if now_hold - seen <= hold_seconds:
                             people.append((pid, arr, det))
                             hold_ids.add(pid)
+                            if held_p26 is not None and held_r26 is not None:
+                                pose26_by_id[pid] = held_p26
+                                range26_by_id[pid] = held_r26
                         else:
                             del hold_cache[pid]
                 status = f'{1/max(.001, elapsed):.1f} inference fps | hand refinement {refine} | rotation {rotation}'
@@ -1494,6 +1510,8 @@ def main():
                                  # even though the hold cache claims to prevent it.
                                  people=[dict(id=pid, pose33=arr.tolist(),
                                     pose33_model=(engine.last_model_poses.get(pid,arr)).tolist(),range33=range_by_id[pid],
+                                    **({'pose26': pose26_by_id[pid].tolist(), 'range26': range26_by_id[pid]}
+                                       if pid in pose26_by_id and pid in range26_by_id else {}),
                                     angles={name:dict(angle_deg=item['angle_deg'],plane=item['plane'],
                                                       method=item['method'],notes=item['notes'])
                                             for name,item in angles_by_id.get(pid,{}).items()})
@@ -1522,7 +1540,9 @@ def main():
                         publish_json(OUT/'latest_pose_fast.json', dict(
                             sequence=sequence, stale=False, image_size=[640,480],
                             mirror_display_only=mirror,
-                            people=[dict(id=pid, pose33=arr.tolist(), range33=range_by_id[pid])
+                            people=[dict(id=pid, pose33=arr.tolist(), range33=range_by_id[pid],
+                                         **({'pose26': pose26_by_id[pid].tolist(), 'range26': range26_by_id[pid]}
+                                            if pid in pose26_by_id and pid in range26_by_id else {}))
                                     for pid, arr, _ in people if pid in range_by_id],
                             hands21=hands21), compact=True)
                     except Exception as fast_error:

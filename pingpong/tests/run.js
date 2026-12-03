@@ -741,6 +741,74 @@ ok('非法角色键保留原选择，可切回樊振东与左手王楚钦', !ros
   !rosterMatch.setOpponent('toString') && rosterMatch.playerKey === 'ma' && rosterMatch.opponentKey === 'sun' &&
   rosterMatch.setPlayer('fan') && rosterMatch.setOpponent('wang') && rosterMatch.snapshot().aiHand === 'left');
 
+section('19. RTMPose 21 点去脸部骨骼接入');
+function makePose26Raw(opts) {
+  opts = opts || {};
+  var dx = opts.dx || 0;
+  var p26 = [];
+  for (var i = 0; i < 26; i++) p26.push([0, 0, 0, 0]);
+  // 故意填非零五官 0..4，验证解析后必须彻底清零屏蔽
+  for (var f = 0; f < 5; f++) p26[f] = [0.5 + f * 0.01, 0.16, 0, 0.99];
+  p26[5] = [0.40 + dx, 0.34, 0, 0.95]; p26[6] = [0.60 + dx, 0.34, 0, 0.95];
+  p26[7] = [0.37 + dx, 0.45, 0, 0.90]; p26[8] = [0.63 + dx, 0.45, 0, 0.90];
+  p26[9] = [0.36 + dx, 0.56, 0, 0.90]; p26[10] = [0.64 + dx, 0.56, 0, 0.90];
+  p26[11] = [0.45 + dx, 0.62, 0, 0.95]; p26[12] = [0.55 + dx, 0.62, 0, 0.95];
+  p26[13] = [0.45 + dx, 0.80, 0, 0.90]; p26[14] = [0.55 + dx, 0.80, 0, 0.90];
+  p26[15] = [0.45 + dx, 0.95, 0, 0.90]; p26[16] = [0.55 + dx, 0.95, 0, 0.90];
+  p26[17] = [0.50 + dx, 0.15, 0, 0.96];
+  p26[18] = [0.50 + dx, 0.31, 0, 0.95];
+  p26[19] = [0.50 + dx, 0.62, 0, 0.94];
+  p26[20] = [0.44 + dx, 0.98, 0, 0.88]; p26[21] = [0.56 + dx, 0.98, 0, 0.88];
+  p26[22] = [0.42 + dx, 0.97, 0, 0.86]; p26[23] = [0.58 + dx, 0.97, 0, 0.86];
+  p26[24] = [0.46 + dx, 0.96, 0, 0.89]; p26[25] = [0.54 + dx, 0.96, 0, 0.89];
+
+  var r26 = [];
+  for (var j = 0; j < 26; j++) r26.push({ valid: true, meters: 1.80 });
+  if (opts.lean) {
+    r26[5].meters = 1.65; r26[6].meters = 1.65; r26[18].meters = 1.62;
+  }
+  var hx = 0.64 + dx, hy = 0.56;
+  var handPts = [];
+  for (var h = 0; h < 21; h++) handPts.push([hx + (h % 4) * 0.01, hy - Math.floor(h / 4) * 0.015, 0.95]);
+  return {
+    stale: false,
+    people: [{ id: 1, pose26: p26, range26: r26 }],
+    hands21: [{ part: 'right', person_id: 1, state: 'observed', valid_indices: Array.from({ length: 21 }, (_, k) => k), points: handPts }]
+  };
+}
+
+PP.frame.resetNearest();
+var f21 = PP.frame.parseFrame(makePose26Raw(), { flipX: false });
+ok('pose26 帧识别为 rtmpose21 模式', f21.ok && f21.skeletonMode === 'rtmpose21' && f21.pose26.length === 26);
+ok('面部 0–4 五官点与测距已被彻底清零屏蔽',
+  f21.pose26.slice(0, 5).every(q => q[0] === 0 && q[1] === 0 && q[2] === 0) &&
+  f21.pose17.slice(0, 5).every(q => q[0] === 0 && q[1] === 0 && q[2] === 0) &&
+  f21.ranges26.slice(0, 5).every(v => v === null));
+ok('保留 17 头部、18 颈部、19 骨盆及双脚 6 点',
+  f21.pose26[17][2] > 0.9 && f21.pose26[18][2] > 0.9 && f21.pose26[19][2] > 0.9 &&
+  f21.pose26[24][2] > 0.8 && f21.pose26[25][2] > 0.8);
+
+var bt21 = new PP.bodyTracker.BodyTracker({ part: 'right' });
+var br0 = bt21.read(f21, null, 1 / 60);
+ok('BodyTracker 正确输出头/颈/骨盆与双脚中心',
+  br0.ok && br0.skeletonMode === 'rtmpose21' && br0.head && br0.neck && br0.pelvis && br0.feetCenter);
+var f21Lean = PP.frame.parseFrame(makePose26Raw({ lean: true }), { flipX: false });
+var brLean = bt21.read(f21Lean, null, 1 / 60);
+ok('颈部与骨盆深度差触发身体前倾', brLean.leanForward > 0.15);
+var f21Step = PP.frame.parseFrame(makePose26Raw({ dx: 0.16 }), { flipX: false });
+var brStep = bt21.read(f21Step, null, 1 / 60);
+ok('跨步横移带动骨盆与双脚换区走位', brStep.locomotion.zone === 2 && brStep.locomotion.zoneRel > 0.42);
+
+var m21 = new PP.match.Match();
+var pipe21 = new PP.pipeline.Pipeline({ match: m21, flipX: false, calibrator: { frames: 3 } });
+var out21 = null;
+for (var stepIdx = 0; stepIdx < 4; stepIdx++) {
+  pipe21.inbox.push({ raw: makePose26Raw(), time: Date.now() });
+  out21 = pipe21.step(1 / 60);
+}
+ok('Pipeline 在 pose26 输入下正常完成标定并输出拍位',
+  out21 && out21.calibrated && out21.body.skeletonMode === 'rtmpose21' && out21.hand.ok && out21.position);
+
 console.log('\n========================================');
 console.log('  PASS ' + pass + '   FAIL ' + fail);
 console.log('========================================');

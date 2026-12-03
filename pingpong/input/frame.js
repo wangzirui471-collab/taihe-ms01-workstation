@@ -32,6 +32,14 @@
   }
 
   function personDepth(person) {
+    if (Array.isArray(person.range26) && person.range26.length >= 26) {
+      var vals26 = [];
+      for (var k = 5; k < 26; k++) {
+        var v26 = rangeValue(person.range26[k]);
+        if (v26 !== null && isFinite(v26)) vals26.push(v26);
+      }
+      if (vals26.length) return median(vals26);
+    }
     var ranges = person.range33 || person.range17 || person.range || [];
     var vals = [];
     for (var i = 0; i < ranges.length; i++) {
@@ -41,7 +49,45 @@
     return median(vals);
   }
 
+  function to26(person, mirror) {
+    var arr = person && person.pose26;
+    if (!Array.isArray(arr) || arr.length < 26) return null;
+    var out = [];
+    for (var i = 0; i < 26; i++) {
+      // 屏蔽 0..4 面部五官点，仅保留 17 头部点与 5..25 躯干四肢脚部 21 点
+      if (i <= 4) {
+        out.push([0, 0, 0]);
+        continue;
+      }
+      var a = arr[i];
+      if (!a) return null;
+      var x = Number(a[0]), y = Number(a[1]);
+      var confAt = a.length >= 4 ? 3 : 2;
+      var c = a.length > confAt ? Number(a[confAt]) : 1.0;
+      if (mirror) x = 1 - x;
+      out.push([x, y, isFinite(c) ? c : 1.0]);
+    }
+    return out;
+  }
+
+  function toRanges26(person) {
+    var r = (person && (person.range26 || person.range)) || [];
+    var out = [];
+    for (var i = 0; i < 26; i++) {
+      if (i <= 4) {
+        out.push(null);
+        continue;
+      }
+      out.push(i < r.length ? rangeValue(r[i]) : null);
+    }
+    return out;
+  }
+
   function to17(person, mirror) {
+    if (Array.isArray(person.pose26) && person.pose26.length >= 26) {
+      var p26 = to26(person, mirror);
+      return p26 ? p26.slice(0, 17) : null;
+    }
     var p17 = person.pose17 || person.keypoints;
     var arr, idx, confAt;
     if (Array.isArray(p17) && p17.length >= 17 && p17.length < 33) {
@@ -107,10 +153,14 @@
       : pickNearest(people, now, opts);
     if (!target) return { ok: false, reason: 'no_target', t: now };
 
-    var use33 = Array.isArray(target.pose33) && target.pose33.length >= 33;
-    var pose = to17(target, !!(opts.mirror || opts.flipX));
+    var use26 = Array.isArray(target.pose26) && target.pose26.length >= 26;
+    var use33 = !use26 && Array.isArray(target.pose33) && target.pose33.length >= 33;
+    var flip = !!(opts.mirror || opts.flipX);
+    var pose26 = use26 ? to26(target, flip) : null;
+    var pose = pose26 ? pose26.slice(0, 17) : to17(target, flip);
     if (!pose) return { ok: false, reason: 'bad_pose', t: now };
-    var ranges = toRanges(target, use33);
+    var ranges26 = pose26 ? toRanges26(target) : null;
+    var ranges = ranges26 ? ranges26.slice(0, 17) : toRanges(target, use33);
 
     var hands = {};
     var hs = raw.hands21 || [];
@@ -146,6 +196,9 @@
       depth: personDepth(target),
       pose17: pose,
       ranges: ranges,
+      pose26: pose26,
+      ranges26: ranges26,
+      skeletonMode: pose26 ? 'rtmpose21' : 'body17',
       hands: hands,
       mirror: !!opts.mirror
     };
@@ -154,7 +207,9 @@
   NS.frame = {
     parseFrame: parseFrame,
     to17: to17,
+    to26: to26,
     toRanges: toRanges,
+    toRanges26: toRanges26,
     personDepth: personDepth,
     pickNearest: pickNearest,
     rangeValue: rangeValue,

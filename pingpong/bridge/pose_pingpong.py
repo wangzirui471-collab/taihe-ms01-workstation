@@ -275,7 +275,7 @@ class PoseFeed:
         return {"bridge_state": state, "stale": True, "people": [], "hands21": []}
 
 
-def mock_frame(t, mirror=False):
+def mock_frame(t, mirror=False, pose26=False):
     swing = math.sin(t * 1.6)
     lift = math.cos(t * 1.6) * 0.35
     pose = [[0.50, 0.20, .95], [0.48, .19, .9], [0.52, .19, .9],
@@ -301,9 +301,30 @@ def mock_frame(t, mirror=False):
     if mirror:
         pose = [[1 - x, y, c] for x, y, c in pose]
         pts = [[1 - x, y, c] for x, y, c in pts]
+    person = {"id": 1, "pose17": pose, "range17": ranges}
+    if pose26:
+        # 屏蔽 0–4 五官点，保留 17 头部点与 5–25 躯干四肢脚部点（21 点有效输出）
+        p26 = [[0.0, 0.0, 0.0, 0.0] for _ in range(5)]
+        p26.extend([[x, y, 0.0, c] for x, y, c in pose[5:17]])
+        extra = [
+            [pose[0][0], 0.16, 0.0, 0.95],  # 17 头部
+            [0.50, 0.31, 0.0, 0.95],        # 18 颈部
+            [0.50, 0.62, 0.0, 0.95],        # 19 骨盆
+            [0.44, 0.99, 0.0, 0.90],        # 20 左大趾
+            [0.56, 0.99, 0.0, 0.90],        # 21 右大趾
+            [0.42, 0.98, 0.0, 0.88],        # 22 左小趾
+            [0.58, 0.98, 0.0, 0.88],        # 23 右小趾
+            [0.46, 0.97, 0.0, 0.90],        # 24 左脚跟
+            [0.54, 0.97, 0.0, 0.90],        # 25 右脚跟
+        ]
+        if mirror:
+            extra = [[1 - x, y, z, c] for x, y, z, c in extra]
+        p26.extend(extra)
+        r26 = [{"valid": False, "meters": None} for _ in range(5)] + list(ranges[5:17]) + [{"valid": True, "meters": 1.70} for _ in range(9)]
+        person = {"id": 1, "pose26": p26, "range26": r26}
     return {
         "stale": False,
-        "people": [{"id": 1, "pose17": pose, "range17": ranges}],
+        "people": [person],
         "hands21": [{"part": "right", "person_id": 1, "state": "observed",
                      "valid_indices": list(range(21)), "points": pts}]
     }
@@ -311,6 +332,13 @@ def mock_frame(t, mirror=False):
 
 def person_height(person):
     """人形在归一化画面里的纵向跨度。椅子这类静物通常只有 0.2~0.3。"""
+    p26 = person.get("pose26")
+    if isinstance(p26, list) and len(p26) >= 26:
+        pts = [(q[0], q[1]) for idx, q in enumerate(p26[:26])
+               if idx >= 5 and q and len(q) >= 3 and (q[0] or q[1]) and (len(q) < 4 or q[3] >= 0.15)]
+        if len(pts) >= 4:
+            ys = [y for _, y in pts]
+            return max(ys) - min(ys)
     pts = [(q[0], q[1]) for q in (person.get("pose33") or person.get("pose17") or [])
            if q and len(q) >= 3 and (q[0] or q[1])]
     if len(pts) < 4:
@@ -327,6 +355,7 @@ def main():
     ap.add_argument("--root", action="append", help="查找骨骼帧的会话目录或输出根目录，可重复指定")
     ap.add_argument("--hz", type=float, default=60)
     ap.add_argument("--mock", action="store_true")
+    ap.add_argument("--pose26", action="store_true", help="配合 --mock 生成去脸部 21 点（Halpe26 5..25）模拟帧")
     ap.add_argument("--mirror", action="store_true")
     ap.add_argument("--stat", action="store_true", help="每 5 秒打印一次帧率和发送前等待时间")
     ap.add_argument("--min-height", type=float, default=0.33, dest="min_height",
@@ -355,7 +384,7 @@ def main():
     stats = {"at": time.time(), "frames": 0, "age": 0.0}
     while True:
         if args.mock:
-            broadcast(mock_frame(time.time() - t0, args.mirror))
+            broadcast(mock_frame(time.time() - t0, args.mirror, args.pose26))
             time.sleep(1.0 / max(1.0, args.hz))
             continue
         data = feed.read()

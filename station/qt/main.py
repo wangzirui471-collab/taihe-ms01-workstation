@@ -20,10 +20,13 @@ if str(QT_DIR) not in sys.path:
 from renderer import (
     BODY17_NAMES,
     BODY17_NAMES_EN,
+    BODY26_DISPLAY_INDICES,
+    BODY26_NAMES,
+    BODY26_NAMES_EN,
     ViewportWidget,
     compute_joint_angles,
     draw_skeleton_overlay,
-    extract_pose17,
+    extract_pose_display,
     range_reason_text,
     render_skeleton_image,
 )
@@ -146,7 +149,7 @@ class DeviceDialog(W.QDialog):
         self.pose_conf_spin.setValue(0.30)
 
         self._form_labels = [
-            mk_lbl("人体模型（17 点）"),
+            mk_lbl("人体骨骼模型"),
             mk_lbl("手部模型"),
             mk_lbl("性能档位"),
             mk_lbl("相机帧率"),
@@ -196,9 +199,9 @@ class DeviceDialog(W.QDialog):
         self.refresh_dev_btn.setText("Refresh" if en else "刷新设备")
         self.device_lbl.setText("Select Device" if en else "选择连接设备")
         titles = (
-            ("Body Model (17-pt)", "Hand Model", "Performance", "Camera FPS", "Compute", "Min Confidence")
+            ("Body Pose Model", "Hand Model", "Performance", "Camera FPS", "Compute", "Min Confidence")
             if en
-            else ("人体模型（17 点）", "手部模型", "性能档位", "相机帧率", "执行算力", "检测置信度")
+            else ("人体骨骼模型", "手部模型", "性能档位", "相机帧率", "执行算力", "检测置信度")
         )
         for lbl, txt in zip(self._form_labels, titles):
             lbl.setText(txt)
@@ -1325,9 +1328,10 @@ class StationMainWindow(W.QMainWindow):
 
         # 顶栏与状态栏徽章
         if self._worker_proc is None:
+            pt_n = self._expected_body_count()
             self._set_badge(self.backend_badge, "Backend Idle" if en else "后端 未连接", "idle")
             self._set_badge(self.cam_badge, "Camera Idle" if en else "相机 未连接", "idle")
-            self._set_badge(self.body_badge, "Body --/17" if en else "骨骼 --/17", "idle")
+            self._set_badge(self.body_badge, f"Body --/{pt_n}" if en else f"骨骼 --/{pt_n}", "idle")
             self._set_badge(self.hand_badge, "Hands --" if en else "手指 --", "idle")
         else:
             self._set_badge(self.backend_badge, "Backend Running" if en else "后端 运行中", "good")
@@ -1379,16 +1383,17 @@ class StationMainWindow(W.QMainWindow):
             self.drawer_mode_combo.setItemText(idx, en_t if en else zh_t)
         self.export_btn.setText("Export CSV" if en else "导出本帧数据")
         self.record_btn.setText(("■ Stop Rec" if self._recording else "● Start Rec") if en else ("■ 停止录制" if self._recording else "● 开始录制"))
+        pt_n = self._expected_body_count()
         self.drawer_hint.setText(
-            "17-pt skeleton ranging · Click any row to highlight joint."
+            f"{pt_n}-pt skeleton ranging · Click any row to highlight joint."
             if en
-            else "17 点骨骼实时测距 · 点击任意行可在画面高亮定位该关节点。"
+            else f"{pt_n} 点骨骼实时测距 · 点击任意行可在画面高亮定位该关节点。"
         )
         self.joint_table.setHorizontalHeaderLabels(
             ["Joint", "Conf", "Distance", "Status", "Angle"] if en else ["关节", "可见性", "距离", "状态", "角度"]
         )
         self.drawer_depth_view.set_empty_text("Depth map appears when live" if en else "连接相机后显示实时深度图")
-        self.drawer_skel_view.set_empty_text("17-pt hologram appears here" if en else "识别到人体后显示 17 点全息骨骼")
+        self.drawer_skel_view.set_empty_text(f"{pt_n}-pt hologram appears here" if en else f"识别到人体后显示 {pt_n} 点全息骨骼")
         self.copy_log_btn.setText("Copy Log" if en else "复制日志")
         self._select_drawer_tab(self._active_drawer_idx)
 
@@ -1523,6 +1528,23 @@ class StationMainWindow(W.QMainWindow):
         self.roi_grace.setValue(roi_cfg["grace_seconds"])
         self.main_viewport.set_roi_regions(roi_cfg["regions"])
 
+    def _expected_body_count(self):
+        if 0 <= self._last_body_choice < len(S.BODY_MODELS) and S.BODY_MODELS[self._last_body_choice][0] == "rtmpose26":
+            return len(BODY26_DISPLAY_INDICES)
+        return 17
+
+    def _sync_idle_body_texts(self):
+        pt_n = self._expected_body_count()
+        en = self._lang == "en"
+        if self._last_keypoints is None:
+            self._set_badge(self.body_badge, f"Body --/{pt_n}" if en else f"骨骼 --/{pt_n}", "idle")
+            self.drawer_hint.setText(
+                f"{pt_n}-pt skeleton ranging · Click any row to highlight joint."
+                if en
+                else f"{pt_n} 点骨骼实时测距 · 点击任意行可在画面高亮定位该关节点。"
+            )
+            self.drawer_skel_view.set_empty_text(f"{pt_n}-pt hologram appears here" if en else f"识别到人体后显示 {pt_n} 点全息骨骼")
+
     def _sync_model_options(self):
         d = self.device_dialog
         rt = self._runtime_dir
@@ -1574,6 +1596,7 @@ class StationMainWindow(W.QMainWindow):
 
         d.body_model_combo.blockSignals(False)
         d.hand_model_combo.blockSignals(False)
+        self._sync_idle_body_texts()
 
     def _on_body_model_changed(self, idx):
         if idx < 0 or idx >= len(S.BODY_MODELS):
@@ -1594,6 +1617,7 @@ class StationMainWindow(W.QMainWindow):
         self._last_body_choice = idx
         S.config_dir().mkdir(parents=True, exist_ok=True)
         (S.config_dir() / "body_model.txt").write_text(S.BODY_MODELS[idx][0], encoding="utf-8")
+        self._sync_idle_body_texts()
 
     def _on_hand_model_changed(self, idx):
         if idx < 0 or idx >= len(S.HAND_MODELS):
@@ -1998,9 +2022,20 @@ class StationMainWindow(W.QMainWindow):
         seq = 0 if seq is None else seq
 
         body_pts = 0
+        kpt_total = self._expected_body_count()
         if people:
-            pose17, _ = extract_pose17(people[0])
-            body_pts = sum(1 for row in pose17 if len(row) >= 4 and row[3] >= self._conf_threshold)
+            pose_disp, _, raw_count = extract_pose_display(people[0])
+            if raw_count == 26:
+                kpt_total = len(BODY26_DISPLAY_INDICES)
+                indices = [i for i in BODY26_DISPLAY_INDICES if i < len(pose_disp)]
+            else:
+                kpt_total = 17
+                indices = range(min(17, len(pose_disp)))
+            body_pts = sum(
+                1
+                for i in indices
+                if len(pose_disp[i]) >= 4 and pose_disp[i][3] >= self._conf_threshold and (pose_disp[i][0] != 0 or pose_disp[i][1] != 0)
+            )
         hand_pts = sum(len(h.get("points") or []) for h in hands)
 
         fps_val = float((stats or {}).get("body_updates_hz") or (stats or {}).get("fps") or (stats or {}).get("capture_hz") or 0.0)
@@ -2010,7 +2045,7 @@ class StationMainWindow(W.QMainWindow):
         provider = str((stats or {}).get("execution_provider") or (stats or {}).get("provider") or "")
         self._sensor_temp = str((stats or {}).get("temperature") or "--")
 
-        self._set_badge(self.body_badge, self._tr(f"骨骼 {body_pts}/17", f"Body {body_pts}/17"), "good" if body_pts > 0 else "idle")
+        self._set_badge(self.body_badge, self._tr(f"骨骼 {body_pts}/{kpt_total}", f"Body {body_pts}/{kpt_total}"), "good" if body_pts > 0 else "idle")
         self._set_badge(
             self.hand_badge,
             self._tr(f"手指 {len(hands)}手/{hand_pts}点" if hands else "手指 0", f"Hands {len(hands)}/{hand_pts}" if hands else "Hands 0"),
@@ -2040,13 +2075,13 @@ class StationMainWindow(W.QMainWindow):
                 self._notify_connected_once()
 
         self.main_viewport.set_hud_text(
-            f"Frame {seq} · 17-pt {ms_val:.0f} ms · {'Live' if not stale else 'Waiting'}"
+            f"Frame {seq} · {kpt_total}-pt {ms_val:.0f} ms · {'Live' if not stale else 'Waiting'}"
             if self._lang == "en"
-            else f"帧 {seq} · 17点骨骼 {ms_val:.0f} ms · {'在线' if not stale else '等待目标'}"
+            else f"帧 {seq} · {kpt_total}点骨骼 {ms_val:.0f} ms · {'在线' if not stale else '等待目标'}"
         )
 
     def apply_keypoints_frame(self, kp, stats=None):
-        """解析一帧骨骼与深度数据，刷新角标、全息黑底骨骼与 17 行双语关节表。"""
+        """解析一帧骨骼与深度数据，刷新角标、全息黑底骨骼与双语关节表。"""
         self._last_keypoints = kp
         self._last_stats = stats or {}
         self._processed_frames += 1
@@ -2077,14 +2112,27 @@ class StationMainWindow(W.QMainWindow):
         people = (kp or {}).get("people") or []
         if not people:
             return
-        pose, ranges = extract_pose17(people[0])
+        pose, ranges, kpt_count = extract_pose_display(people[0])
         verified = bool((kp.get("sdk_range") or {}).get("scale_verified"))
         lang = self._lang
-        names = BODY17_NAMES_EN if lang == "en" else BODY17_NAMES
+        if kpt_count == 26:
+            names = BODY26_NAMES_EN if lang == "en" else BODY26_NAMES
+            indices = [i for i in BODY26_DISPLAY_INDICES if i < len(pose)]
+            disp_count = len(indices)
+        else:
+            names = BODY17_NAMES_EN if lang == "en" else BODY17_NAMES
+            indices = list(range(min(17, len(pose))))
+            disp_count = 17
+        self.drawer_hint.setText(
+            f"{disp_count}-pt skeleton ranging · Click any row to highlight joint."
+            if lang == "en"
+            else f"{disp_count} 点骨骼实时测距 · 点击任意行可在画面高亮定位该关节点。"
+        )
         angle_map = compute_joint_angles(pose, lang=lang)
 
         rows = []
-        for idx, row in enumerate(pose[:17]):
+        for idx in indices:
+            row = pose[idx]
             name = names[idx] if idx < len(names) else f"Joint {idx}"
             conf = float(row[3]) if len(row) >= 4 else 0.0
             vis_str = f"{conf:.2f}"
@@ -2098,8 +2146,10 @@ class StationMainWindow(W.QMainWindow):
                 dist_str = "--"
                 status_str = range_reason_text(rng.get("reason") if isinstance(rng, dict) else "missing", lang=lang)
             ang_str = angle_map.get(name, "")
-            px = float(row[0]) if len(row) >= 2 else 0.0
-            py = float(row[1]) if len(row) >= 2 else 0.0
+            rx = float(row[0]) if len(row) >= 2 else 0.0
+            ry = float(row[1]) if len(row) >= 2 else 0.0
+            px = rx * 640.0 if (rx <= 1.5 and ry <= 1.5) else rx
+            py = ry * 480.0 if (rx <= 1.5 and ry <= 1.5) else ry
             rows.append((name, vis_str, dist_str, status_str, ang_str, f"{px:.1f}", f"{py:.1f}"))
 
         self._last_joint_rows = rows
@@ -2152,15 +2202,16 @@ class StationMainWindow(W.QMainWindow):
 
     def export_joint_csv(self):
         if not self._last_joint_rows:
-            self.append_log(self._tr("本帧还没有 17 点关节数据可导出", "No 17-pt joint data to export"))
+            self.append_log(self._tr("本帧还没有骨骼关节数据可导出", "No joint data to export"))
             W.QMessageBox.information(
                 self,
                 self._tr("导出本帧数据", "Export CSV"),
-                self._tr("当前还没有识别到 17 点人体关节数据，请先连接相机并站到画面前。", "No 17-point skeleton data yet. Connect camera first."),
+                self._tr("当前还没有识别到人体关节数据，请先连接相机并站到画面前。", "No skeleton data yet. Connect camera first."),
             )
             return None
         self._output_dir.mkdir(parents=True, exist_ok=True)
-        target = self._output_dir / f"joint17_data_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        n_rows = len(self._last_joint_rows)
+        target = self._output_dir / f"joint{n_rows}_data_{time.strftime('%Y%m%d_%H%M%S')}.csv"
         header = (
             ["Joint", "Conf", "Distance", "Status", "Angle", "X_px", "Y_px"]
             if self._lang == "en"

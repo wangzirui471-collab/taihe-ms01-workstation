@@ -71,7 +71,8 @@ class StationQtTests(unittest.TestCase):
             self.assertFalse(hasattr(win, "bottom_status"))
             self.assertFalse(hasattr(win, "device_page"))
             self.assertFalse(hasattr(win, "_dev_tick"))
-            self.assertEqual(win.body_badge.text(), "骨骼 --/17")
+            expected_badge = "骨骼 --/21" if S.BODY_MODELS[win._last_body_choice][0] == "rtmpose26" else "骨骼 --/17"
+            self.assertEqual(win.body_badge.text(), expected_badge)
             self.assertEqual(win._tick.interval(), 16)
             self.assertEqual(win.page_stack.count(), 3)
             self.assertEqual(len(win.rail_buttons), 6)
@@ -368,6 +369,81 @@ class StationQtTests(unittest.TestCase):
             self.assertEqual(leaks, [])
         finally:
             win.close()
+
+    def test_rtmpose26_no_face_21pt_display_table_and_command(self):
+        # 1. 模型就绪检查与命令行拼装
+        if S.check_model_ready(S.ARCHIVE_RUNTIME, ("body26",)):
+            exe, argv, _env = S.worker_command(
+                S.ARCHIVE_RUNTIME, "local", Path(tempfile.gettempdir()) / "out", 0, "auto", "", "",
+                body_key="rtmpose26", hand_key="rtmpose",
+            )
+            self.assertTrue(exe.endswith("python.exe"))
+            self.assertIn("--pose-backend", argv)
+            self.assertEqual(argv[argv.index("--pose-backend") + 1], "rtmpose26")
+            self.assertIn("body26-models", argv[argv.index("--pose-model") + 1])
+
+        # 2. 26 点数据包：上位机仅显示去掉 0-4 面部点后的 21 点（含 17 头部点与 20-25 脚部点）
+        pose26 = [[0.0, 0.0, 0.0, 0.0] for _ in range(26)]
+        # 脸部 0-4 有高置信度，也必须被完全隐藏不画、不入表
+        for fi in range(5):
+            pose26[fi] = [0.20 + fi * 0.01, 0.20, 0.0, 0.99]
+        pose26[17] = [0.50, 0.14, 0.0, 0.96]  # 头部
+        pose26[18] = [0.50, 0.25, 0.0, 0.95]  # 颈部
+        pose26[19] = [0.50, 0.55, 0.0, 0.94]  # 骨盆
+        pose26[5] = [0.42, 0.28, 0.0, 0.92]
+        pose26[7] = [0.38, 0.42, 0.0, 0.91]
+        pose26[9] = [0.36, 0.56, 0.0, 0.90]
+        pose26[11] = [0.44, 0.55, 0.0, 0.92]
+        pose26[20] = [0.44, 0.92, 0.0, 0.88]  # 左大趾
+        pose26[24] = [0.48, 0.90, 0.0, 0.87]  # 左脚跟
+        ranges26 = [{"valid": True, "raw_value": 1350, "meters": 1.35, "reason": "ok"} for _ in range(26)]
+        frame26 = {
+            "sequence": 99,
+            "stale": False,
+            "sdk_range": {"scale_verified": False},
+            "people": [{"id": 1, "pose26": pose26, "range26": ranges26}],
+            "hands21": [],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            win = M.StationMainWindow()
+            win._output_dir = Path(tmp)
+            win._worker_output = Path(tmp)
+            try:
+                win.apply_keypoints_frame(
+                    frame26,
+                    stats={"body_updates_hz": 30.0, "inference_ms": 14.0, "execution_provider": "CPUExecutionProvider"},
+                )
+                self.assertEqual(win.joint_table.rowCount(), 21)
+                self.assertEqual(win.joint_table.item(0, 0).text(), "头部")
+                self.assertEqual(win.joint_table.item(4, 0).text(), "左肘")
+                self.assertEqual(win.joint_table.item(4, 4).text(), "172°平")
+                self.assertIn("/21", win.body_badge.text())
+                row_names = [win.joint_table.item(r, 0).text() for r in range(win.joint_table.rowCount())]
+                for forbidden in ("鼻尖", "左眼", "右眼", "左耳", "右耳"):
+                    self.assertNotIn(forbidden, row_names)
+                self.assertIn("左脚跟", row_names)
+
+                csv_path = win.export_joint_csv()
+                self.assertIsNotNone(csv_path)
+                self.assertIn("joint21_data_", csv_path.name)
+                csv_text = csv_path.read_text(encoding="utf-8-sig")
+                self.assertIn("头部", csv_text)
+                self.assertNotIn("鼻尖", csv_text)
+
+                # 绘制检验：即使 face_mode=2，0..4 脸部点区域(x≈128, y≈96)保持底色，17 头部点(x=320, y=67)被绘制
+                raw_ir = G.QImage(640, 480, G.QImage.Format_RGB888)
+                raw_ir.fill(G.QColor(15, 15, 15))
+                drawn = R.draw_skeleton_overlay(raw_ir, frame26, conf_threshold=0.5, face_mode=2)
+                self.assertEqual(G.QColor(drawn.pixel(128, 96)).green(), 15)
+                self.assertGreater(G.QColor(drawn.pixel(320, 67)).green(), 150)
+
+                # 英文模式下也全量显示 21 行英文关节点且无中文残留
+                win._set_language("en")
+                self.assertEqual(win.joint_table.item(0, 0).text(), "Head")
+                self.assertIn("/21", win.body_badge.text())
+            finally:
+                win.close()
 
 
 if __name__ == "__main__":
