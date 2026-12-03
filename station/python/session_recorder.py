@@ -454,8 +454,11 @@ class SessionReader:
         handle.seek(offset)
         return handle.read(length)
 
+    def ir_jpeg(self, index):
+        return self._blob('ir.bin', self.entries[index]['ir'])
+
     def ir(self, index):
-        return _decode_ir(self._blob('ir.bin', self.entries[index]['ir']))
+        return _decode_ir(self.ir_jpeg(index))
 
     def depth(self, index):
         payload = self._blob('depth.bin', self.entries[index].get('depth'))

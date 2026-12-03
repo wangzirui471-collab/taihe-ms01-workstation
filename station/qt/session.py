@@ -194,10 +194,18 @@ def native_diagnostic(folder):
     return names[-1] if names else "", error
 
 
-def ms01_devices():
-    """查询当前接入系统的红外相机 USB 设备（VID_1D6B&PID_0102）。"""
+_DEV_CACHE_TS = 0.0
+_DEV_CACHE_DATA = None
+
+
+def ms01_devices(force=False):
+    """查询当前接入系统的红外相机 USB 设备（VID_1D6B&PID_0102），默认带 2 秒轻量缓存。"""
+    global _DEV_CACHE_TS, _DEV_CACHE_DATA
     if os.name != "nt":
         return []
+    now = time.monotonic()
+    if not force and _DEV_CACHE_DATA is not None and (now - _DEV_CACHE_TS) < 2.0:
+        return list(_DEV_CACHE_DATA)
     cmd = [
         "powershell",
         "-NoProfile",
@@ -210,14 +218,17 @@ def ms01_devices():
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=4, creationflags=flags)
         lines = [line.strip() for line in (res.stdout or "").splitlines() if line.strip() and "PSSecurityException" not in line]
-        return [line for line in lines if "VID_1D6B" in line.upper()]
+        result = [line for line in lines if "VID_1D6B" in line.upper()]
+        _DEV_CACHE_TS = now
+        _DEV_CACHE_DATA = list(result)
+        return result
     except (OSError, subprocess.SubprocessError):
-        return []
+        return list(_DEV_CACHE_DATA or [])
 
 
-def selectable_devices(lang="zh"):
+def selectable_devices(lang="zh", force=False):
     """将 USB 枚举结果整理为用户可直接下拉选择的相机条目，过滤重复复合父节点。"""
-    raw = ms01_devices()
+    raw = ms01_devices(force=force)
     if not raw:
         return []
     cams = [line for line in raw if "USB COMPOSITE DEVICE" not in line.upper()]
@@ -424,7 +435,7 @@ def mmap_frame(path, previous):
     return None
 
 
-def probe_depth_raw(path, nx, ny, depth_scale_m=0.0):
+def probe_depth_raw(path, nx, ny, depth_scale_m=0.0, lang="zh"):
     """读取 latest_depth16.raw 中指定归一化坐标的原始深度与换算文本。"""
     raw_path = Path(path)
     if not raw_path.is_file():
@@ -441,11 +452,12 @@ def probe_depth_raw(path, nx, ny, depth_scale_m=0.0):
     y = max(0, min(h - 1, int(ny * h)))
     offset = (y * w + x) * 2
     value = struct.unpack_from("<H", data, offset)[0]
+    en = lang == "en"
     if value == 0:
-        return "深度：无效点"
+        return "Depth: Invalid" if en else "深度：无效点"
     if depth_scale_m > 0:
-        return f"深度 {value} → {value * depth_scale_m:.2f} m"
-    return f"深度 {value} 单位（≈{value * 0.001:.2f} m*）"
+        return f"Depth {value} -> {value * depth_scale_m:.2f} m" if en else f"深度 {value} → {value * depth_scale_m:.2f} m"
+    return f"Depth {value} raw (~{value * 0.001:.2f} m*)" if en else f"深度 {value} 单位（≈{value * 0.001:.2f} m*）"
 
 
 def roi_path():
@@ -455,8 +467,16 @@ def roi_path():
 def load_roi_config():
     data = read_json(roi_path())
     regions = data.get("regions") if isinstance(data.get("regions"), list) else []
-    min_frames = int(data.get("min_frames", 2) or 2)
-    grace_seconds = float(data.get("grace_seconds", 1.5) or 1.5)
+    raw_min = data.get("min_frames")
+    raw_grace = data.get("grace_seconds")
+    try:
+        min_frames = 2 if raw_min is None else int(raw_min)
+    except (TypeError, ValueError):
+        min_frames = 2
+    try:
+        grace_seconds = 1.5 if raw_grace is None else float(raw_grace)
+    except (TypeError, ValueError):
+        grace_seconds = 1.5
     return {
         "regions": regions,
         "min_frames": max(1, min(10, min_frames)),

@@ -1,4 +1,4 @@
-"""泰合 Taihe · TH-MS03 红外感知台 Qt 前端（17 点骨骼、精简连接、S02 标志、深空科技风）。"""
+"""泰合 Taihe · TH-MS03 红外感知台 Qt 前端（立体深空科技风、17 点霓虹骨骼、双语全兼容）。"""
 
 import argparse
 import csv
@@ -19,6 +19,7 @@ if str(QT_DIR) not in sys.path:
 
 from renderer import (
     BODY17_NAMES,
+    BODY17_NAMES_EN,
     ViewportWidget,
     compute_joint_angles,
     draw_skeleton_overlay,
@@ -56,8 +57,13 @@ def _load_window_icon():
     return G.QIcon()
 
 
+def _add_card_shadow(widget, blur=20, offset_y=4, alpha=110):
+    # 使用纯 QSS 立体高光/暗边与渐变营造景深，避免 Qt5 在 Windows 下动态子控件重绘触发 DropShadow 崩溃
+    return None
+
+
 class DeviceDialog(W.QDialog):
-    """精简「连接设备」弹窗：下拉选择相机、默认 GPU 优先（自动回退 CPU），无冗余地址输入框。"""
+    """精简立体「连接设备」弹窗：下拉选择相机、默认 GPU 优先（自动回退 CPU）。"""
 
     def __init__(self, station):
         super().__init__(station)
@@ -65,33 +71,40 @@ class DeviceDialog(W.QDialog):
         self._lang = "zh"
         self.setWindowTitle("连接设备")
         self.setWindowIcon(_load_window_icon())
-        self.setFixedSize(450, 365)
+        self.setFixedSize(480, 385)
         self.setWindowFlags(self.windowFlags() & ~C.Qt.WindowContextHelpButtonHint)
 
         outer = W.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        accent = W.QFrame()
+        accent.setObjectName("dialogAccentBar")
+        accent.setFixedHeight(3)
+        outer.addWidget(accent)
 
         body = W.QWidget()
         body.setObjectName("deviceDialogBody")
         col = W.QVBoxLayout(body)
-        col.setContentsMargins(16, 14, 16, 14)
+        col.setContentsMargins(18, 14, 18, 16)
         col.setSpacing(10)
 
         hdr_row = W.QHBoxLayout()
         hdr_row.setSpacing(10)
         logo = W.QLabel()
-        pix = _load_logo_pixmap(30)
+        logo.setStyleSheet("background: transparent;")
+        pix = _load_logo_pixmap(32)
         if not pix.isNull():
             logo.setPixmap(pix)
         self.hdr_lbl = W.QLabel("TH-MS03 相机连接")
-        self.hdr_lbl.setStyleSheet("color: #F8FAFC; font-weight: bold; font-size: 11pt; background: transparent;")
+        self.hdr_lbl.setStyleSheet("color: #F8FAFC; font-weight: bold; font-size: 11.5pt; background: transparent;")
         hdr_row.addWidget(logo)
         hdr_row.addWidget(self.hdr_lbl)
         hdr_row.addStretch(1)
         self.refresh_dev_btn = W.QPushButton("刷新设备")
         self.refresh_dev_btn.setObjectName("secondaryBtn")
-        self.refresh_dev_btn.setFixedHeight(26)
-        self.refresh_dev_btn.clicked.connect(self.populate_devices)
+        self.refresh_dev_btn.setFixedHeight(28)
+        self.refresh_dev_btn.clicked.connect(lambda: self.populate_devices(force=True))
         hdr_row.addWidget(self.refresh_dev_btn)
         col.addLayout(hdr_row)
 
@@ -103,11 +116,11 @@ class DeviceDialog(W.QDialog):
         self.device_lbl = mk_lbl("选择连接设备")
         col.addWidget(self.device_lbl)
         self.device_combo = W.QComboBox()
-        self.device_combo.view().setMinimumWidth(380)
+        self.device_combo.view().setMinimumWidth(420)
         col.addWidget(self.device_combo)
 
         grid = W.QGridLayout()
-        grid.setHorizontalSpacing(10)
+        grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
 
         self.body_model_combo = W.QComboBox()
@@ -124,7 +137,7 @@ class DeviceDialog(W.QDialog):
         self.exec_combo.setCurrentIndex(0)
 
         for cb in (self.body_model_combo, self.hand_model_combo, self.perf_combo, self.exec_combo):
-            cb.view().setMinimumWidth(260)
+            cb.view().setMinimumWidth(280)
 
         self.pose_conf_spin = W.QDoubleSpinBox()
         self.pose_conf_spin.setRange(0.20, 0.80)
@@ -162,11 +175,11 @@ class DeviceDialog(W.QDialog):
         btn_row.setSpacing(10)
         self.connect_btn = W.QPushButton("连接识别")
         self.connect_btn.setObjectName("primaryBtn")
-        self.connect_btn.setFixedHeight(34)
+        self.connect_btn.setFixedHeight(36)
 
         self.disconnect_btn = W.QPushButton("断开")
         self.disconnect_btn.setObjectName("secondaryBtn")
-        self.disconnect_btn.setFixedSize(96, 34)
+        self.disconnect_btn.setFixedSize(104, 36)
         self.disconnect_btn.setEnabled(False)
 
         btn_row.addWidget(self.connect_btn, 1)
@@ -195,11 +208,11 @@ class DeviceDialog(W.QDialog):
         self.exec_combo.setItemText(0, "GPU First (Auto CPU)" if en else "GPU 优先（自动回退 CPU）")
         self.exec_combo.setItemText(1, "CPU Only" if en else "仅 CPU")
         self.disconnect_btn.setText("Disconnect" if en else "断开")
-        self.populate_devices()
+        self.populate_devices(force=False)
 
-    def populate_devices(self):
+    def populate_devices(self, force=False):
         self.device_combo.clear()
-        devices = S.selectable_devices(self._lang)
+        devices = S.selectable_devices(self._lang, force=force)
         if devices:
             for label, raw in devices:
                 self.device_combo.addItem(label, raw)
@@ -216,15 +229,14 @@ class DeviceDialog(W.QDialog):
 class StationMainWindow(W.QMainWindow):
     LIVE_TAB = 0
     REPLAY_TAB = 1
-    DEVICE_TAB = 2
-    TRAIN_TAB = 3
+    TRAIN_TAB = 2
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("泰合 Taihe · TH-MS03 红外感知台")
         self.setWindowIcon(_load_window_icon())
-        self.resize(1080, 690)
-        self.setMinimumSize(860, 560)
+        self.resize(1120, 710)
+        self.setMinimumSize(880, 560)
 
         self._runtime_dir = S.default_runtime_dir()
         self._output_dir = S.default_output_dir()
@@ -233,6 +245,7 @@ class StationMainWindow(W.QMainWindow):
         self._recording = False
         self._face_mode = 1
         self._rotate_deg = 180
+        self._worker_rotate_deg = 180
         self._mirror_x = False
         self._lang = "zh"
         self._conf_threshold = 0.50
@@ -274,16 +287,20 @@ class StationMainWindow(W.QMainWindow):
         self._viewport_fullscreen = False
         self._pre_fs_maximized = False
         self._pre_fs_drawer_open = True
+        self._pre_fs_roi_visible = False
         self._fs_hint_timer = C.QTimer(self)
         self._fs_hint_timer.setSingleShot(True)
         self._fs_hint_timer.timeout.connect(lambda: self.fs_hint_bar.hide() if hasattr(self, "fs_hint_bar") else None)
+        self._toast_timer = C.QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(lambda: self.toast_bar.hide() if hasattr(self, "toast_bar") else None)
 
         self._build_ui()
         self.device_dialog = DeviceDialog(self)
         self._wire_device_dialog()
         self._load_style()
         self._load_saved_config()
-        self.device_dialog.populate_devices()
+        self.device_dialog.populate_devices(force=False)
         self._sync_model_options()
         self._install_shortcuts()
 
@@ -292,17 +309,12 @@ class StationMainWindow(W.QMainWindow):
         self._tick.timeout.connect(self._on_tick)
         self._tick.start()
 
-        self._dev_tick = C.QTimer(self)
-        self._dev_tick.setInterval(600)
-        self._dev_tick.timeout.connect(self._refresh_device_page)
-        self._dev_tick.start()
-
     def _load_style(self):
         qss_path = QT_DIR / "style.qss"
         if qss_path.is_file():
             self.setStyleSheet(qss_path.read_text(encoding="utf-8"))
 
-    # ---------------- 主界面布局（无底部栏、S02 标志、17 点骨骼） ----------------
+    # ---------------- 主界面立体玻璃布局 ----------------
 
     def _build_ui(self):
         shell = W.QWidget()
@@ -326,12 +338,12 @@ class StationMainWindow(W.QMainWindow):
         body_row.addWidget(self.left_rail)
 
         self.page_stack = W.QStackedWidget()
+        self.page_stack.setObjectName("pageStack")
         self.live_page = self._build_live_page()
         self.replay_page = ReplayPageWidget(lambda: self._output_dir)
-        self.device_page = self._build_device_status_page()
         self.train_page = self._build_train_page()
 
-        for page in (self.live_page, self.replay_page, self.device_page, self.train_page):
+        for page in (self.live_page, self.replay_page, self.train_page):
             self.page_stack.addWidget(page)
 
         body_row.addWidget(self.page_stack, 1)
@@ -344,7 +356,7 @@ class StationMainWindow(W.QMainWindow):
         lbl.setAlignment(C.Qt.AlignCenter)
         lbl.setProperty("badge", state)
         lbl.setMinimumWidth(min_w)
-        lbl.setFixedHeight(24)
+        lbl.setFixedHeight(25)
         return lbl
 
     def _set_badge(self, lbl, text, state):
@@ -356,9 +368,9 @@ class StationMainWindow(W.QMainWindow):
     def _build_top_header(self):
         frame = W.QFrame()
         frame.setObjectName("topHeader")
-        frame.setFixedHeight(56)
+        frame.setFixedHeight(58)
         row = W.QHBoxLayout(frame)
-        row.setContentsMargins(14, 4, 14, 4)
+        row.setContentsMargins(14, 4, 16, 4)
         row.setSpacing(10)
 
         logo_lbl = W.QLabel()
@@ -390,7 +402,7 @@ class StationMainWindow(W.QMainWindow):
         self.conf_slider.setObjectName("confSlider")
         self.conf_slider.setRange(0, 100)
         self.conf_slider.setValue(50)
-        self.conf_slider.setFixedWidth(96)
+        self.conf_slider.setFixedWidth(100)
         self.conf_slider.valueChanged.connect(self._on_conf_changed)
         row.addWidget(self.conf_label)
         row.addWidget(self.conf_slider)
@@ -408,7 +420,7 @@ class StationMainWindow(W.QMainWindow):
         self.act_view_log = self.file_menu.addAction("查看日志（程序内）", self.show_log_window)
         self.act_open_logdir = self.file_menu.addAction("打开日志目录", lambda: self._open_folder(self._worker_output if self._worker_proc else self._output_dir))
         self.act_save_json = self.file_menu.addAction("保存当前结果（JSON）", self.export_result_json)
-        self.act_diag = self.file_menu.addAction("诊断信息", self.show_diagnostics_dialog)
+        self.act_diag = self.file_menu.addAction("诊断信息 (F1)", self.show_diagnostics_dialog)
         self.file_menu.addSeparator()
         self.act_legacy_ann = self.file_menu.addAction("标注与训练…", self._launch_legacy_annotator)
         self.act_exit = self.file_menu.addAction("退出", self.close)
@@ -417,11 +429,13 @@ class StationMainWindow(W.QMainWindow):
         self.act_snap = self.view_menu.addAction("保存当前画面", self.save_snapshot)
         self.act_fullscreen = self.view_menu.addAction("画面全屏 (F11)", self._toggle_fullscreen)
         self.view_menu.addSeparator()
-        self.act_rot = self.view_menu.addAction("旋转 180°", self._toggle_rotate)
+        self.act_rot = self.view_menu.addAction("旋转 180°")
         self.act_rot.setCheckable(True)
         self.act_rot.setChecked(True)
-        self.act_mirror = self.view_menu.addAction("水平镜像", self._toggle_mirror)
+        self.act_rot.toggled.connect(self._toggle_rotate)
+        self.act_mirror = self.view_menu.addAction("水平镜像")
         self.act_mirror.setCheckable(True)
+        self.act_mirror.toggled.connect(self._toggle_mirror)
         self.act_face = self.view_menu.addAction("面部点位：自动", self._cycle_face_mode)
 
         self.lang_menu = bar.addMenu("语言 / Language")
@@ -439,27 +453,27 @@ class StationMainWindow(W.QMainWindow):
     def _build_status_row(self):
         frame = W.QFrame()
         frame.setObjectName("statusRow")
-        frame.setFixedHeight(34)
+        frame.setFixedHeight(38)
         row = W.QHBoxLayout(frame)
-        row.setContentsMargins(10, 4, 12, 4)
+        row.setContentsMargins(12, 5, 14, 5)
         row.setSpacing(8)
 
-        self.quick_connect_btn = W.QPushButton("连接设备")
+        self.quick_connect_btn = W.QPushButton("⚡ 连接设备")
         self.quick_connect_btn.setObjectName("quickConnectBtn")
-        self.quick_connect_btn.setFixedHeight(24)
-        self.quick_connect_btn.setMinimumWidth(84)
+        self.quick_connect_btn.setFixedHeight(26)
+        self.quick_connect_btn.setMinimumWidth(94)
         self.quick_connect_btn.clicked.connect(self.toggle_device_panel)
         row.addWidget(self.quick_connect_btn)
 
-        self.cam_badge = self._make_badge("相机 未连接", "idle", 122)
-        self.exec_badge = self._make_badge("算力 GPU优先", "ok", 132)
-        self.record_badge = self._make_badge("未录制", "idle", 98)
+        self.cam_badge = self._make_badge("相机 未连接", "idle", 118)
+        self.exec_badge = self._make_badge("算力 GPU优先", "ok", 124)
+        self.record_badge = self._make_badge("未录制", "idle", 92)
         for b in (self.cam_badge, self.exec_badge, self.record_badge):
             row.addWidget(b)
 
         self.roi_btn = W.QPushButton("ROI 编辑")
         self.roi_btn.setObjectName("roiBtn")
-        self.roi_btn.setFixedHeight(24)
+        self.roi_btn.setFixedHeight(26)
         self.roi_btn.setMinimumWidth(92)
         self.roi_btn.clicked.connect(self.toggle_roi_edit)
         row.addWidget(self.roi_btn)
@@ -468,14 +482,14 @@ class StationMainWindow(W.QMainWindow):
 
         self.fullscreen_btn = W.QPushButton("⛶ 全屏")
         self.fullscreen_btn.setObjectName("fullscreenBtn")
-        self.fullscreen_btn.setFixedHeight(24)
-        self.fullscreen_btn.setMinimumWidth(78)
+        self.fullscreen_btn.setFixedHeight(26)
+        self.fullscreen_btn.setMinimumWidth(82)
         self.fullscreen_btn.clicked.connect(self._toggle_fullscreen)
 
         self.drawer_toggle_btn = W.QPushButton("收起抽屉 ▶")
         self.drawer_toggle_btn.setObjectName("statusBtn")
-        self.drawer_toggle_btn.setFixedHeight(24)
-        self.drawer_toggle_btn.setMinimumWidth(104)
+        self.drawer_toggle_btn.setFixedHeight(26)
+        self.drawer_toggle_btn.setMinimumWidth(106)
         self.drawer_toggle_btn.clicked.connect(lambda: self.set_drawer_open(not self._drawer_open))
 
         row.addWidget(self.fullscreen_btn)
@@ -485,16 +499,16 @@ class StationMainWindow(W.QMainWindow):
     def _build_left_rail(self):
         rail = W.QFrame()
         rail.setObjectName("leftRail")
-        rail.setFixedWidth(192)
+        rail.setFixedWidth(196)
         col = W.QVBoxLayout(rail)
-        col.setContentsMargins(0, 0, 0, 8)
-        col.setSpacing(0)
+        col.setContentsMargins(0, 0, 0, 10)
+        col.setSpacing(2)
 
         brand_wrap = W.QWidget()
         brand_wrap.setObjectName("railBrandWrap")
-        brand_wrap.setFixedHeight(48)
+        brand_wrap.setFixedHeight(50)
         bw_row = W.QHBoxLayout(brand_wrap)
-        bw_row.setContentsMargins(10, 0, 8, 0)
+        bw_row.setContentsMargins(12, 0, 10, 0)
         bw_row.setSpacing(8)
         r_logo = W.QLabel()
         r_logo.setStyleSheet("background: transparent;")
@@ -506,18 +520,33 @@ class StationMainWindow(W.QMainWindow):
         bw_row.addWidget(r_logo)
         bw_row.addWidget(self.rail_brand_lbl, 1)
         col.addWidget(brand_wrap)
+        col.addSpacing(6)
+
+        self.rail_core_group_lbl = W.QLabel("核心功能")
+        self.rail_core_group_lbl.setObjectName("railGroupLabel")
+        col.addWidget(self.rail_core_group_lbl)
 
         self.rail_buttons = []
         self._rail_specs = (
-            ("live", "实时感知", "Live View"),
-            ("replay", "回放", "Replay"),
-            ("device", "设备", "Device"),
-            ("train", "标注 / 训练", "Label / Train"),
-            ("runner", "跑酷", "Parkour"),
-            ("fps", "体感射击", "FPS Game"),
-            ("pingpong", "乒乓", "Ping-Pong"),
+            ("live", "◎  实时感知", "◎  Live View"),
+            ("replay", "▶  回放", "▶  Replay"),
+            ("train", "✦  标注 / 训练", "✦  Label / Train"),
+            ("runner", "⚡  跑酷", "⚡  Parkour"),
+            ("fps", "⌖  体感射击", "⌖  FPS Game"),
+            ("pingpong", "◉  乒乓", "◉  Ping-Pong"),
         )
         for idx, (key, zh_txt, _en_txt) in enumerate(self._rail_specs):
+            if key == "runner":
+                sep = W.QFrame()
+                sep.setObjectName("railDivider")
+                sep.setFixedHeight(1)
+                col.addSpacing(8)
+                col.addWidget(sep)
+                col.addSpacing(6)
+                self.rail_game_group_lbl = W.QLabel("体感互动")
+                self.rail_game_group_lbl.setObjectName("railGroupLabel")
+                col.addWidget(self.rail_game_group_lbl)
+
             btn = W.QPushButton(zh_txt)
             btn.setProperty("rail", True)
             btn.setFixedHeight(40)
@@ -531,16 +560,18 @@ class StationMainWindow(W.QMainWindow):
 
     def _build_live_page(self):
         page = W.QWidget()
+        page.setObjectName("subPage")
         layout = W.QHBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(10)
 
         self.outer_splitter = W.QSplitter(C.Qt.Horizontal)
 
-        vp_host = W.QFrame()
-        vp_host.setObjectName("viewportHost")
-        vp_layout = W.QVBoxLayout(vp_host)
-        vp_layout.setContentsMargins(0, 0, 0, 0)
+        self.vp_host = W.QFrame()
+        self.vp_host.setObjectName("viewportHost")
+        _add_card_shadow(self.vp_host, blur=22, offset_y=4, alpha=120)
+        vp_layout = W.QVBoxLayout(self.vp_host)
+        vp_layout.setContentsMargins(2, 2, 2, 2)
         vp_layout.setSpacing(0)
 
         self.main_viewport = ViewportWidget(show_hud=True)
@@ -553,10 +584,21 @@ class StationMainWindow(W.QMainWindow):
 
         self.probe_label = W.QLabel(self.main_viewport)
         self.probe_label.setStyleSheet(
-            "background-color: rgba(8, 16, 30, 225); color: #7DD3FC; border: 1px solid #0284C7; "
-            "border-radius: 3px; padding: 2px 7px; font-size: 8.5pt;"
+            "background-color: rgba(8, 18, 34, 232); color: #7DD3FC; border: 1px solid #22D3EE; "
+            "border-radius: 5px; padding: 3px 8px; font-size: 8.5pt;"
         )
         self.probe_label.hide()
+
+        # 非阻塞右上角玻璃提示胶囊
+        self.toast_bar = W.QFrame(self.main_viewport)
+        self.toast_bar.setObjectName("toastBar")
+        toast_row = W.QHBoxLayout(self.toast_bar)
+        toast_row.setContentsMargins(12, 6, 12, 6)
+        toast_row.setSpacing(8)
+        self.toast_lbl = W.QLabel("")
+        self.toast_lbl.setStyleSheet("color: #E2F4FF; font-size: 8.5pt; border: none; background: transparent;")
+        toast_row.addWidget(self.toast_lbl)
+        self.toast_bar.hide()
 
         self.roi_panel = W.QFrame(self.main_viewport)
         self.roi_panel.setObjectName("roiPanel")
@@ -568,10 +610,10 @@ class StationMainWindow(W.QMainWindow):
         rp_top = W.QHBoxLayout()
         rp_top.setSpacing(6)
         self.roi_title_lbl = W.QLabel("ROI 编辑")
-        self.roi_title_lbl.setStyleSheet("color: #7DD3FC; font-size: 9pt; font-weight: bold;")
+        self.roi_title_lbl.setStyleSheet("color: #7DD3FC; font-size: 9pt; font-weight: bold; background: transparent;")
         self.roi_mode_combo = W.QComboBox()
         self.roi_mode_combo.addItems(["矩形拖拽", "多边形点选"])
-        self.roi_mode_combo.setFixedWidth(100)
+        self.roi_mode_combo.setFixedWidth(104)
         self.roi_mode_combo.currentIndexChanged.connect(
             lambda idx: self.main_viewport.set_roi_draw_mode("poly" if idx == 1 else "rect")
         )
@@ -594,13 +636,13 @@ class StationMainWindow(W.QMainWindow):
         rp_bot = W.QHBoxLayout()
         rp_bot.setSpacing(6)
         self.roi_min_lbl = W.QLabel("进入帧")
-        self.roi_min_lbl.setStyleSheet("color: #93C5FD; font-size: 8.5pt;")
+        self.roi_min_lbl.setStyleSheet("color: #93C5FD; font-size: 8.5pt; background: transparent;")
         self.roi_min_frames = W.QSpinBox()
         self.roi_min_frames.setRange(1, 10)
         self.roi_min_frames.setValue(2)
         self.roi_min_frames.setFixedWidth(60)
         self.roi_grace_lbl = W.QLabel("宽限秒")
-        self.roi_grace_lbl.setStyleSheet("color: #93C5FD; font-size: 8.5pt;")
+        self.roi_grace_lbl.setStyleSheet("color: #93C5FD; font-size: 8.5pt; background: transparent;")
         self.roi_grace = W.QDoubleSpinBox()
         self.roi_grace.setRange(0.0, 5.0)
         self.roi_grace.setSingleStep(0.5)
@@ -609,7 +651,7 @@ class StationMainWindow(W.QMainWindow):
         self.roi_grace.setFixedWidth(72)
         self.roi_hint_lbl = W.QLabel("区域 0 个 · 拖拽画矩形")
         self.roi_hint_lbl.setWordWrap(True)
-        self.roi_hint_lbl.setStyleSheet("color: #BAE6FD; font-size: 8.5pt;")
+        self.roi_hint_lbl.setStyleSheet("color: #BAE6FD; font-size: 8.5pt; background: transparent;")
         for w in (self.roi_min_lbl, self.roi_min_frames, self.roi_grace_lbl, self.roi_grace):
             rp_bot.addWidget(w)
         rp_bot.addStretch(1)
@@ -623,10 +665,10 @@ class StationMainWindow(W.QMainWindow):
         # 纯画布全屏浮动提示胶囊（仅全屏时短时显示，按 Esc 退出）
         self.fs_hint_bar = W.QFrame(self.main_viewport)
         self.fs_hint_bar.setStyleSheet(
-            "background-color: rgba(8, 16, 30, 215); border: 1px solid #22D3EE; border-radius: 6px;"
+            "background-color: rgba(8, 18, 34, 224); border: 1px solid #22D3EE; border-radius: 8px;"
         )
         fs_row = W.QHBoxLayout(self.fs_hint_bar)
-        fs_row.setContentsMargins(12, 5, 8, 5)
+        fs_row.setContentsMargins(14, 6, 10, 6)
         fs_row.setSpacing(10)
         self.fs_hint_lbl = W.QLabel("全屏预览 · 按 Esc 退出")
         self.fs_hint_lbl.setStyleSheet("color: #E2F0FA; font-size: 9pt; border: none; background: transparent;")
@@ -638,9 +680,10 @@ class StationMainWindow(W.QMainWindow):
         self.fs_hint_bar.adjustSize()
         self.fs_hint_bar.hide()
 
-        # 右侧面板（图四风格下拉框切换 + 操作按钮）
+        # 右侧立体玻璃面板（下拉切换 + 操作栏）
         self.drawer_host = W.QFrame()
         self.drawer_host.setObjectName("drawerHost")
+        _add_card_shadow(self.drawer_host, blur=20, offset_y=4, alpha=110)
         drawer_col = W.QVBoxLayout(self.drawer_host)
         drawer_col.setContentsMargins(0, 0, 0, 0)
         drawer_col.setSpacing(0)
@@ -648,8 +691,8 @@ class StationMainWindow(W.QMainWindow):
         drawer_head = W.QFrame()
         drawer_head.setObjectName("drawerHead")
         head_col = W.QVBoxLayout(drawer_head)
-        head_col.setContentsMargins(8, 7, 8, 7)
-        head_col.setSpacing(6)
+        head_col.setContentsMargins(10, 8, 10, 8)
+        head_col.setSpacing(7)
 
         mode_row = W.QHBoxLayout()
         mode_row.setSpacing(8)
@@ -686,8 +729,8 @@ class StationMainWindow(W.QMainWindow):
 
         joint_body = W.QWidget()
         jt_col = W.QVBoxLayout(joint_body)
-        jt_col.setContentsMargins(4, 4, 4, 4)
-        jt_col.setSpacing(4)
+        jt_col.setContentsMargins(6, 6, 6, 6)
+        jt_col.setSpacing(5)
         self.drawer_hint = W.QLabel("17 点骨骼实时测距 · 点击任意行可在画面高亮定位该关节点。")
         self.drawer_hint.setObjectName("drawerHint")
         self.drawer_hint.setWordWrap(True)
@@ -697,11 +740,19 @@ class StationMainWindow(W.QMainWindow):
         self.joint_table.setObjectName("jointTable")
         self.joint_table.setHorizontalHeaderLabels(["关节", "可见性", "距离", "状态", "角度"])
         self.joint_table.verticalHeader().setVisible(False)
+        self.joint_table.setAlternatingRowColors(True)
         self.joint_table.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
         self.joint_table.setSelectionBehavior(W.QAbstractItemView.SelectRows)
         self.joint_table.setSelectionMode(W.QAbstractItemView.SingleSelection)
         hdr = self.joint_table.horizontalHeader()
-        hdr.setSectionResizeMode(W.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(0, W.QHeaderView.ResizeToContents)
+        hdr.setSectionResizeMode(1, W.QHeaderView.Fixed)
+        self.joint_table.setColumnWidth(1, 50)
+        hdr.setSectionResizeMode(2, W.QHeaderView.Stretch)
+        hdr.setSectionResizeMode(3, W.QHeaderView.Fixed)
+        self.joint_table.setColumnWidth(3, 66)
+        hdr.setSectionResizeMode(4, W.QHeaderView.Fixed)
+        self.joint_table.setColumnWidth(4, 56)
         self.joint_table.itemSelectionChanged.connect(self._on_joint_selected)
         jt_col.addWidget(self.joint_table, 1)
         self.drawer_stack.addWidget(joint_body)
@@ -711,127 +762,155 @@ class StationMainWindow(W.QMainWindow):
         self.drawer_stack.addWidget(self.drawer_depth_view)
 
         self.drawer_skel_view = ViewportWidget(show_hud=False)
-        self.drawer_skel_view.set_empty_text("识别到人体后显示 17 点黑底骨骼")
+        self.drawer_skel_view.set_empty_text("识别到人体后显示 17 点全息骨骼")
         self.drawer_stack.addWidget(self.drawer_skel_view)
 
         log_body = W.QWidget()
         log_col = W.QVBoxLayout(log_body)
-        log_col.setContentsMargins(6, 6, 6, 6)
+        log_col.setContentsMargins(8, 8, 8, 8)
         log_col.setSpacing(6)
         self.log_box = W.QPlainTextEdit()
         self.log_box.setObjectName("logBox")
         self.log_box.setReadOnly(True)
         self.copy_log_btn = W.QPushButton("复制日志")
         self.copy_log_btn.setObjectName("secondaryBtn")
-        self.copy_log_btn.clicked.connect(lambda: W.QApplication.clipboard().setText(self.log_box.toPlainText()))
+        self.copy_log_btn.clicked.connect(self._copy_logs)
         log_col.addWidget(self.log_box, 1)
         log_col.addWidget(self.copy_log_btn, 0, C.Qt.AlignRight)
         self.drawer_stack.addWidget(log_body)
 
         drawer_col.addWidget(self.drawer_stack, 1)
 
-        self.outer_splitter.addWidget(vp_host)
+        self.outer_splitter.addWidget(self.vp_host)
         self.outer_splitter.addWidget(self.drawer_host)
-        self.outer_splitter.setSizes([660, 360])
+        self.outer_splitter.setSizes([610, 430])
         layout.addWidget(self.outer_splitter)
 
         self._select_drawer_tab(0)
         return page
 
-    def _build_device_status_page(self):
-        page = W.QWidget()
-        page.setObjectName("subPage")
-        col = W.QVBoxLayout(page)
-        col.setContentsMargins(28, 22, 28, 22)
-        col.setSpacing(10)
-
-        self.dev_page_title = W.QLabel("设备与运行状态")
-        self.dev_page_title.setStyleSheet("color: #F8FAFC; font-size: 14pt; font-weight: bold;")
-        col.addWidget(self.dev_page_title)
-
-        self.device_status_lbl = W.QLabel("读取中…")
-        self.device_status_lbl.setWordWrap(True)
-        self.device_status_lbl.setAlignment(C.Qt.AlignTop | C.Qt.AlignLeft)
-        self.device_status_lbl.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
-        self.device_status_lbl.setStyleSheet("color: #CEE0EE; font-family: Consolas, monospace; font-size: 10pt;")
-        col.addWidget(self.device_status_lbl, 1)
-
-        row = W.QHBoxLayout()
-        row.setSpacing(8)
-        self.dev_refresh_btn = W.QPushButton("刷新")
-        self.dev_refresh_btn.setObjectName("secondaryBtn")
-        self.dev_refresh_btn.setMinimumWidth(96)
-        self.dev_refresh_btn.setFixedHeight(30)
-        self.dev_refresh_btn.clicked.connect(lambda: self._refresh_device_page(force=True))
-
-        self.dev_copy_btn = W.QPushButton("复制诊断信息")
-        self.dev_copy_btn.setObjectName("secondaryBtn")
-        self.dev_copy_btn.setMinimumWidth(140)
-        self.dev_copy_btn.setFixedHeight(30)
-        self.dev_copy_btn.clicked.connect(self._copy_diagnostics)
-
-        row.addWidget(self.dev_refresh_btn)
-        row.addWidget(self.dev_copy_btn)
-        row.addStretch(1)
-        col.addLayout(row)
-        return page
-
     def _build_train_page(self):
         page = W.QWidget()
         page.setObjectName("subPage")
-        col = W.QVBoxLayout(page)
-        col.setContentsMargins(28, 22, 28, 22)
-        col.setSpacing(8)
+        root = W.QVBoxLayout(page)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(14)
 
-        self.train_title_lbl = W.QLabel("标注与训练")
-        self.train_title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13pt; font-weight: bold;")
-        self.train_desc_lbl = W.QLabel("选择项目文件夹后可导入红外图进行 17 点标注或预标注，并导出训练集。")
+        hdr_card = W.QFrame()
+        hdr_card.setObjectName("glassCard")
+        hdr_col = W.QVBoxLayout(hdr_card)
+        hdr_col.setContentsMargins(18, 14, 18, 14)
+        hdr_col.setSpacing(6)
+        self.train_title_lbl = W.QLabel("标注与训练工作中心")
+        self.train_title_lbl.setStyleSheet("color: #F8FAFC; font-size: 13.5pt; font-weight: bold; background: transparent;")
+        self.train_desc_lbl = W.QLabel("支持实时抓帧、外部 17 点人体关键点标注、数据集导出与录制视频逐帧复查。")
         self.train_desc_lbl.setWordWrap(True)
-        self.train_desc_lbl.setStyleSheet("color: #8BA8C4;")
-        col.addWidget(self.train_title_lbl)
-        col.addWidget(self.train_desc_lbl)
+        self.train_desc_lbl.setStyleSheet("color: #93C5FD; font-size: 9pt; background: transparent;")
+        hdr_col.addWidget(self.train_title_lbl)
+        hdr_col.addWidget(self.train_desc_lbl)
+        root.addWidget(hdr_card)
 
-        self.train_ann_btn = W.QPushButton("打开标注与训练（人工点选）")
-        self.train_ann_btn.setObjectName("primaryBtn")
-        self.train_ann_btn.setFixedSize(250, 38)
-        self.train_ann_btn.clicked.connect(self._launch_legacy_annotator)
+        cards_row = W.QHBoxLayout()
+        cards_row.setSpacing(14)
 
+        left_card = W.QFrame()
+        left_card.setObjectName("glassCard")
+        _add_card_shadow(left_card, blur=18, offset_y=4, alpha=95)
+        lcol = W.QVBoxLayout(left_card)
+        lcol.setContentsMargins(18, 16, 18, 16)
+        lcol.setSpacing(10)
+        self.train_card1_title = W.QLabel("本机采集与视频复查")
+        self.train_card1_title.setStyleSheet("color: #7DD3FC; font-size: 10.5pt; font-weight: bold; background: transparent;")
+        self.train_card1_desc = W.QLabel("从当前实时红外流直接抓取样本帧，或跳转至回放中心检查已录制的 17 点骨骼结果。")
+        self.train_card1_desc.setWordWrap(True)
+        self.train_card1_desc.setStyleSheet("color: #94B3CF; font-size: 8.5pt; background: transparent;")
         self.train_cap_btn = W.QPushButton("抓取当前画面到标注项目")
-        self.train_cap_btn.setObjectName("secondaryBtn")
-        self.train_cap_btn.setFixedSize(250, 34)
+        self.train_cap_btn.setObjectName("primaryBtn")
+        self.train_cap_btn.setFixedHeight(36)
         self.train_cap_btn.clicked.connect(self._capture_to_annotation)
-
-        self.train_studio_btn = W.QPushButton("打开外部标注工作台")
-        self.train_studio_btn.setObjectName("secondaryBtn")
-        self.train_studio_btn.setFixedSize(210, 34)
-        self.train_studio_btn.clicked.connect(self._open_training_studio)
-
-        self.train_guide_btn = W.QPushButton("打开标注/训练教程")
-        self.train_guide_btn.setObjectName("secondaryBtn")
-        self.train_guide_btn.setFixedSize(210, 34)
-        self.train_guide_btn.clicked.connect(self._open_training_guide)
-
-        self.train_out_btn = W.QPushButton("打开采集/导出目录")
-        self.train_out_btn.setObjectName("secondaryBtn")
-        self.train_out_btn.setFixedSize(210, 34)
-        self.train_out_btn.clicked.connect(lambda: self._open_folder(self._output_dir))
-
         self.train_vid_btn = W.QPushButton("打开视频回看（17 点骨架）")
         self.train_vid_btn.setObjectName("secondaryBtn")
-        self.train_vid_btn.setFixedSize(250, 34)
+        self.train_vid_btn.setFixedHeight(34)
         self.train_vid_btn.clicked.connect(lambda: self._select_rail(self.REPLAY_TAB))
+        self.train_out_btn = W.QPushButton("打开采集/导出目录")
+        self.train_out_btn.setObjectName("secondaryBtn")
+        self.train_out_btn.setFixedHeight(34)
+        self.train_out_btn.clicked.connect(lambda: self._open_folder(self._output_dir))
+        lcol.addWidget(self.train_card1_title)
+        lcol.addWidget(self.train_card1_desc)
+        lcol.addSpacing(4)
+        for w in (self.train_cap_btn, self.train_vid_btn, self.train_out_btn):
+            lcol.addWidget(w)
+        lcol.addStretch(1)
 
-        for w in (self.train_ann_btn, self.train_cap_btn, self.train_studio_btn, self.train_guide_btn, self.train_out_btn, self.train_vid_btn):
-            col.addWidget(w)
-        col.addStretch(1)
+        right_card = W.QFrame()
+        right_card.setObjectName("glassCard")
+        _add_card_shadow(right_card, blur=18, offset_y=4, alpha=95)
+        rcol = W.QVBoxLayout(right_card)
+        rcol.setContentsMargins(18, 16, 18, 16)
+        rcol.setSpacing(10)
+        self.train_card2_title = W.QLabel("外部标注工具与教程")
+        self.train_card2_title.setStyleSheet("color: #7DD3FC; font-size: 10.5pt; font-weight: bold; background: transparent;")
+        self.train_card2_desc = W.QLabel("连接独立标注工作台执行人工点选、预标注修正与训练数据集导出。")
+        self.train_card2_desc.setWordWrap(True)
+        self.train_card2_desc.setStyleSheet("color: #94B3CF; font-size: 8.5pt; background: transparent;")
+        self.train_ann_btn = W.QPushButton("打开标注与训练（人工点选）")
+        self.train_ann_btn.setObjectName("primaryBtn")
+        self.train_ann_btn.setFixedHeight(36)
+        self.train_ann_btn.clicked.connect(self._launch_legacy_annotator)
+        self.train_studio_btn = W.QPushButton("打开外部标注工作台")
+        self.train_studio_btn.setObjectName("secondaryBtn")
+        self.train_studio_btn.setFixedHeight(34)
+        self.train_studio_btn.clicked.connect(self._open_training_studio)
+        self.train_guide_btn = W.QPushButton("打开标注/训练教程")
+        self.train_guide_btn.setObjectName("secondaryBtn")
+        self.train_guide_btn.setFixedHeight(34)
+        self.train_guide_btn.clicked.connect(self._open_training_guide)
+        rcol.addWidget(self.train_card2_title)
+        rcol.addWidget(self.train_card2_desc)
+        rcol.addSpacing(4)
+        for w in (self.train_ann_btn, self.train_studio_btn, self.train_guide_btn):
+            rcol.addWidget(w)
+        rcol.addStretch(1)
+
+        cards_row.addWidget(left_card, 1)
+        cards_row.addWidget(right_card, 1)
+        root.addLayout(cards_row, 1)
         return page
 
-    # ---------------- 事件过滤器与快捷键 ----------------
+    # ---------------- 提示胶囊、事件过滤器与快捷键 ----------------
+
+    def _show_toast(self, text, kind="ok"):
+        if not hasattr(self, "toast_bar"):
+            return
+        colors = {
+            "ok": ("#22D3EE", "#E2F4FF"),
+            "good": ("#10B981", "#D1FAE5"),
+            "warn": ("#F59E0B", "#FEF3C7"),
+        }
+        border, fg = colors.get(kind, colors["ok"])
+        self.toast_bar.setStyleSheet(
+            f"background-color: rgba(8, 18, 34, 232); border: 1px solid {border}; border-radius: 7px;"
+        )
+        self.toast_lbl.setStyleSheet(f"color: {fg}; font-size: 8.5pt; border: none; background: transparent;")
+        self.toast_lbl.setText(text)
+        self.toast_bar.adjustSize()
+        self._position_toast()
+        self.toast_bar.show()
+        self.toast_bar.raise_()
+        self._toast_timer.start(2800)
+
+    def _position_toast(self):
+        if hasattr(self, "toast_bar") and self.toast_bar.isVisible():
+            self.toast_bar.adjustSize()
+            x = max(12, self.main_viewport.width() - self.toast_bar.width() - 14)
+            self.toast_bar.move(x, 14)
 
     def eventFilter(self, obj, event):
         if obj is self.main_viewport and event.type() == C.QEvent.Resize:
             self._position_roi_panel()
             self._position_fs_hint()
+            self._position_toast()
         return super().eventFilter(obj, event)
 
     def _position_fs_hint(self):
@@ -848,12 +927,12 @@ class StationMainWindow(W.QMainWindow):
             if self.roi_panel.width() > avail:
                 self.roi_panel.resize(avail, self.roi_panel.sizeHint().height())
             x = max(8, min(10, self.main_viewport.width() - self.roi_panel.width() - 8))
-            y = max(8, self.main_viewport.height() - self.roi_panel.height() - 40)
+            y = max(8, self.main_viewport.height() - self.roi_panel.height() - 44)
             self.roi_panel.move(x, y)
 
     def _install_shortcuts(self):
         W.QShortcut(G.QKeySequence("F11"), self, activated=self._toggle_fullscreen)
-        W.QShortcut(G.QKeySequence("F9"), self, activated=lambda: self.set_drawer_open(not self._drawer_open))
+        W.QShortcut(G.QKeySequence("F9"), self, activated=self._on_f9_key)
         W.QShortcut(G.QKeySequence("Ctrl+S"), self, activated=self.save_snapshot)
         W.QShortcut(G.QKeySequence("Ctrl+L"), self, activated=self.show_log_window)
         W.QShortcut(G.QKeySequence("F1"), self, activated=self.show_diagnostics_dialog)
@@ -862,13 +941,21 @@ class StationMainWindow(W.QMainWindow):
         W.QShortcut(G.QKeySequence("Escape"), self, activated=self._on_esc_key)
         W.QShortcut(G.QKeySequence("Delete"), self, activated=self._on_delete_key)
 
+    def _on_f9_key(self):
+        if self._viewport_fullscreen:
+            return
+        self.set_drawer_open(not self._drawer_open)
+
     def enter_viewport_fullscreen(self):
         if self._viewport_fullscreen:
             return
         self._pre_fs_maximized = self.isMaximized()
         self._pre_fs_drawer_open = self._drawer_open
+        self._pre_fs_roi_visible = self.roi_panel.isVisible()
         self._viewport_fullscreen = True
         self._select_rail(self.LIVE_TAB)
+        self.roi_panel.hide()
+        self.toast_bar.hide()
         for widget in (self.top_header, self.menu_bar, self.status_row, self.left_rail, self.drawer_host):
             widget.hide()
         self.showFullScreen()
@@ -886,6 +973,9 @@ class StationMainWindow(W.QMainWindow):
         for widget in (self.top_header, self.menu_bar, self.status_row, self.left_rail):
             widget.show()
         self.set_drawer_open(self._pre_fs_drawer_open)
+        if self._pre_fs_roi_visible and self._roi_editing:
+            self.roi_panel.show()
+            self._position_roi_panel()
         if self._pre_fs_maximized:
             self.showMaximized()
         else:
@@ -942,8 +1032,6 @@ class StationMainWindow(W.QMainWindow):
             self.probe_label.hide()
         if index == self.REPLAY_TAB:
             self.replay_page.refresh_sessions()
-        elif index == self.DEVICE_TAB:
-            self._refresh_device_page(force=True)
 
     def _open_external_cmd(self, candidates, title, missing_msg, extra_env=None):
         env = None
@@ -954,7 +1042,7 @@ class StationMainWindow(W.QMainWindow):
             p = Path(candidate).resolve()
             if p.is_file():
                 subprocess.Popen(["cmd", "/c", str(p)], cwd=str(p.parent), env=env)
-                self.append_log(f"已启动{title}：{p}")
+                self.append_log(self._tr(f"已启动{title}：{p}", f"Launched {title}: {p}"))
                 return True
         W.QMessageBox.information(self, title, missing_msg)
         return False
@@ -967,8 +1055,11 @@ class StationMainWindow(W.QMainWindow):
                 self._runtime_dir / "pose-runner" / "start_runner.cmd",
                 desktop / "姿态跑酷" / "start_runner.cmd",
             ),
-            "跑酷",
-            "未找到跑酷启动器。\n请把 pose-runner 文件夹放到上位机 files 目录下。",
+            self._tr("跑酷", "Parkour"),
+            self._tr(
+                "未找到跑酷启动器。\n请把 pose-runner 文件夹放到上位机 files 目录下。",
+                "Parkour launcher not found.\nPlace the pose-runner folder inside files/ first.",
+            ),
         )
 
     def _open_fps(self):
@@ -979,8 +1070,11 @@ class StationMainWindow(W.QMainWindow):
                 self._runtime_dir / "fps-runner" / "start_fps.cmd",
                 desktop / "FPS姿态启动.cmd",
             ),
-            "体感射击",
-            "未找到体感射击启动器。\n请把 fps-runner 文件夹放到上位机 files 目录下。",
+            self._tr("体感射击", "FPS Game"),
+            self._tr(
+                "未找到体感射击启动器。\n请把 fps-runner 文件夹放到上位机 files 目录下。",
+                "FPS launcher not found.\nPlace the fps-runner folder inside files/ first.",
+            ),
         )
 
     def _open_pingpong(self):
@@ -996,18 +1090,21 @@ class StationMainWindow(W.QMainWindow):
                 self._runtime_dir / "pingpong" / "start_pingpong.cmd",
                 desktop / "MS01 乒乓.cmd",
             ),
-            "乒乓",
-            "未找到乒乓启动器。\n请把 pingpong 文件夹放到上位机 files 目录下。",
+            self._tr("乒乓", "Ping-Pong"),
+            self._tr(
+                "未找到乒乓启动器。\n请把 pingpong 文件夹放到上位机 files 目录下。",
+                "Ping-Pong launcher not found.\nPlace the pingpong folder inside files/ first.",
+            ),
             extra_env={
                 "MS01_PINGPONG_ROOT": str(self._output_dir),
                 "MS01_PYTHON": str(py_exe),
             },
         )
 
-    # ---------------- 弹窗、抽屉与显示菜单 ----------------
+    # ---------------- 弹窗、抽屉与实时显示调节 ----------------
 
     def toggle_device_panel(self):
-        self.device_dialog.populate_devices()
+        self.device_dialog.populate_devices(force=True)
         self.device_dialog.show()
         self.device_dialog.raise_()
         self.device_dialog.activateWindow()
@@ -1015,7 +1112,8 @@ class StationMainWindow(W.QMainWindow):
     def show_log_window(self):
         if self._log_dialog is None:
             dlg = W.QDialog(self)
-            dlg.setWindowTitle("运行日志")
+            dlg.setWindowTitle(self._tr("运行日志", "Run Log"))
+            dlg.setWindowIcon(_load_window_icon())
             dlg.resize(760, 420)
             lay = W.QVBoxLayout(dlg)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -1026,19 +1124,50 @@ class StationMainWindow(W.QMainWindow):
             lay.addWidget(box)
             self._log_dialog = dlg
             self._log_window_box = box
+        else:
+            self._log_dialog.setWindowTitle(self._tr("运行日志", "Run Log"))
         self._log_dialog.show()
         self._log_dialog.raise_()
 
     def show_diagnostics_dialog(self):
         dlg = W.QDialog(self)
-        dlg.setWindowTitle("诊断信息")
-        dlg.resize(680, 360)
-        lay = W.QVBoxLayout(dlg)
+        dlg.setWindowTitle(self._tr("诊断信息", "Diagnostics"))
+        dlg.setWindowIcon(_load_window_icon())
+        dlg.resize(680, 390)
+        outer = W.QVBoxLayout(dlg)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        accent = W.QFrame()
+        accent.setObjectName("dialogAccentBar")
+        accent.setFixedHeight(3)
+        outer.addWidget(accent)
+
+        body = W.QWidget()
+        body.setObjectName("deviceDialogBody")
+        lay = W.QVBoxLayout(body)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
+
         box = W.QPlainTextEdit()
         box.setObjectName("logBox")
         box.setReadOnly(True)
         box.setPlainText(self._diagnostics_text())
-        lay.addWidget(box)
+        lay.addWidget(box, 1)
+
+        row = W.QHBoxLayout()
+        row.addStretch(1)
+        copy_btn = W.QPushButton(self._tr("复制诊断信息", "Copy Diagnostics"))
+        copy_btn.setObjectName("secondaryBtn")
+        copy_btn.clicked.connect(lambda: self._copy_diagnostics(box.toPlainText()))
+        ok_btn = W.QPushButton(self._tr("关闭", "Close"))
+        ok_btn.setObjectName("primaryBtn")
+        ok_btn.clicked.connect(dlg.accept)
+        row.addWidget(copy_btn)
+        row.addWidget(ok_btn)
+        lay.addLayout(row)
+
+        outer.addWidget(body)
         dlg.exec_()
 
     def _tr(self, zh, en):
@@ -1055,6 +1184,8 @@ class StationMainWindow(W.QMainWindow):
             self.drawer_mode_combo.blockSignals(False)
 
     def set_drawer_open(self, open_state):
+        if self._viewport_fullscreen:
+            return
         self._drawer_open = bool(open_state)
         self.drawer_host.setVisible(self._drawer_open)
         self.drawer_toggle_btn.setText(
@@ -1067,6 +1198,7 @@ class StationMainWindow(W.QMainWindow):
         self._conf_threshold = value / 100.0
         prefix = "Skeleton Min ≥" if self._lang == "en" else "骨骼点显示 ≥"
         self.conf_label.setText(f"{prefix}{self._conf_threshold:.2f}")
+        self._refresh_live_visuals()
 
     def _cycle_face_mode(self):
         self._face_mode = (self._face_mode + 1) % 3
@@ -1076,12 +1208,63 @@ class StationMainWindow(W.QMainWindow):
             else {0: "面部点位：不显示", 1: "面部点位：自动", 2: "面部点位：总是显示"}
         )
         self.act_face.setText(names[self._face_mode])
+        self._refresh_live_visuals()
 
-    def _toggle_rotate(self, checked):
+    def _effective_flip(self):
+        extra_rot = self._worker_proc is not None and self._rotate_deg != self._worker_rotate_deg
+        flip_v = bool(extra_rot)
+        flip_h = bool(extra_rot) ^ bool(self._mirror_x)
+        return flip_h, flip_v, extra_rot
+
+    def _toggle_rotate(self, checked=None):
+        if checked is None:
+            checked = self.act_rot.isChecked()
         self._rotate_deg = 180 if checked else 0
+        self._refresh_live_visuals()
+        self._show_toast(
+            self._tr(
+                f"已切换画面旋转：{self._rotate_deg}°（实时生效）",
+                f"Rotation updated: {self._rotate_deg}° (Live)",
+            )
+        )
 
-    def _toggle_mirror(self, checked):
+    def _toggle_mirror(self, checked=None):
+        if checked is None:
+            checked = self.act_mirror.isChecked()
         self._mirror_x = bool(checked)
+        self._refresh_live_visuals()
+        self._show_toast(
+            self._tr(
+                "已开启水平镜像" if self._mirror_x else "已关闭水平镜像",
+                "Horizontal Mirror ON" if self._mirror_x else "Horizontal Mirror OFF",
+            )
+        )
+
+    def _refresh_live_visuals(self):
+        flip_h, flip_v, extra_rot = self._effective_flip()
+        if not self._last_raw_image.isNull():
+            display_img = draw_skeleton_overlay(
+                self._last_raw_image,
+                self._last_keypoints,
+                conf_threshold=self._conf_threshold,
+                face_mode=self._face_mode,
+                mirror=self._mirror_x,
+                rotate_180=extra_rot,
+            )
+            self.main_viewport.set_image(display_img)
+        if not self._last_depth_image.isNull():
+            dep = self._last_depth_image.mirrored(flip_h, flip_v) if (flip_h or flip_v) else self._last_depth_image
+            self.drawer_depth_view.set_image(dep)
+        if self._last_keypoints is not None:
+            skel_img = render_skeleton_image(
+                self._last_keypoints,
+                conf_threshold=self._conf_threshold,
+                face_mode=self._face_mode,
+                mirror=self._mirror_x,
+                rotate_180=extra_rot,
+            )
+            self.drawer_skel_view.set_image(skel_img)
+        self._on_joint_selected()
 
     def _set_language(self, lang):
         self._lang = "en" if lang == "en" else "zh"
@@ -1095,7 +1278,15 @@ class StationMainWindow(W.QMainWindow):
         self.brand_title.setText("Taihe" if en else "泰合 Taihe")
         self.brand_subtitle.setText("TH-MS03 · 3D IR Perception" if en else "TH-MS03 · 三维红外感知")
         self.rail_brand_lbl.setText("Taihe TH-MS03" if en else "泰合 TH-MS03")
+        self.rail_core_group_lbl.setText("CORE" if en else "核心功能")
+        self.rail_game_group_lbl.setText("GAMES" if en else "体感互动")
         self._on_conf_changed(self.conf_slider.value())
+
+        # 先同步弹窗与模型名称
+        self.device_dialog.set_language(self._lang)
+        self._sync_model_options()
+        self.replay_page.set_language(self._lang)
+        self._update_connect_button_text()
 
         # 菜单栏
         self.file_menu.setTitle("File" if en else "文件")
@@ -1105,7 +1296,7 @@ class StationMainWindow(W.QMainWindow):
         self.act_view_log.setText("View Log Window" if en else "查看日志（程序内）")
         self.act_open_logdir.setText("Open Log Folder" if en else "打开日志目录")
         self.act_save_json.setText("Save Result (JSON)" if en else "保存当前结果（JSON）")
-        self.act_diag.setText("Diagnostics" if en else "诊断信息")
+        self.act_diag.setText("Diagnostics (F1)" if en else "诊断信息 (F1)")
         self.act_legacy_ann.setText("Label & Train…" if en else "标注与训练…")
         self.act_exit.setText("Exit" if en else "退出")
 
@@ -1125,6 +1316,8 @@ class StationMainWindow(W.QMainWindow):
         self.about_menu.setTitle("About" if en else "关于")
         self.act_readme.setText("User Guide" if en else "使用教程")
         self.act_about.setText("About Software" if en else "关于本软件")
+        if self._log_dialog is not None:
+            self._log_dialog.setWindowTitle("Run Log" if en else "运行日志")
 
         # 左侧导航栏
         for btn, (_k, zh_t, en_t) in zip(self.rail_buttons, self._rail_specs):
@@ -1149,7 +1342,7 @@ class StationMainWindow(W.QMainWindow):
             ("Recording" if self._recording else "Not Rec") if en else ("录制中" if self._recording else "未录制"),
             "err" if self._recording else "idle",
         )
-        self.quick_connect_btn.setText("Connect" if en else "连接设备")
+        self.quick_connect_btn.setText("⚡ Connect" if en else "⚡ 连接设备")
         self.fullscreen_btn.setText("⛶ Fullscreen" if en else "⛶ 全屏")
         self.fs_hint_lbl.setText("Fullscreen View · Press Esc to exit" if en else "全屏预览 · 按 Esc 退出")
         self.fs_exit_btn.setText("Exit (Esc)" if en else "退出全屏 (Esc)")
@@ -1158,7 +1351,8 @@ class StationMainWindow(W.QMainWindow):
             if en
             else ("ROI 编辑中" if self._roi_editing else "ROI 编辑")
         )
-        self.set_drawer_open(self._drawer_open)
+        if not self._viewport_fullscreen:
+            self.set_drawer_open(self._drawer_open)
 
         # 主视窗、ROI 浮窗与右侧抽屉
         self.main_viewport.set_empty_text(
@@ -1194,21 +1388,33 @@ class StationMainWindow(W.QMainWindow):
             ["Joint", "Conf", "Distance", "Status", "Angle"] if en else ["关节", "可见性", "距离", "状态", "角度"]
         )
         self.drawer_depth_view.set_empty_text("Depth map appears when live" if en else "连接相机后显示实时深度图")
-        self.drawer_skel_view.set_empty_text("17-pt skeleton appears here" if en else "识别到人体后显示 17 点黑底骨骼")
+        self.drawer_skel_view.set_empty_text("17-pt hologram appears here" if en else "识别到人体后显示 17 点全息骨骼")
         self.copy_log_btn.setText("Copy Log" if en else "复制日志")
         self._select_drawer_tab(self._active_drawer_idx)
 
-        # 设备页与标注训练页
-        self.dev_page_title.setText("Device & Runtime Status" if en else "设备与运行状态")
-        self.dev_refresh_btn.setText("Refresh" if en else "刷新")
-        self.dev_copy_btn.setText("Copy Diagnostics" if en else "复制诊断信息")
-        self._refresh_device_page(force=True)
+        # 刷新已有关键点表格和角标文字
+        if self._last_keypoints is not None:
+            self._refresh_joint_table(self._last_keypoints)
+            self._refresh_stats_badges(self._last_keypoints, self._last_stats)
 
-        self.train_title_lbl.setText("Annotation & Training" if en else "标注与训练")
+        # 标注与训练页双卡文案
+        self.train_title_lbl.setText("Annotation & Training Workspace" if en else "标注与训练工作中心")
         self.train_desc_lbl.setText(
-            "Select a project folder to import IR images for 17-point labeling and export datasets."
+            "Capture live frames, launch external 17-point labeling studio, export training datasets, and review replays."
             if en
-            else "选择项目文件夹后可导入红外图进行 17 点标注或预标注，并导出训练集。"
+            else "支持实时抓帧、外部 17 点人体关键点标注、数据集导出与录制视频逐帧复查。"
+        )
+        self.train_card1_title.setText("Local Capture & Replay" if en else "本机采集与视频复查")
+        self.train_card1_desc.setText(
+            "Snapshot IR frames into annotation projects or review recorded 17-point sessions frame by frame."
+            if en
+            else "从当前实时红外流直接抓取样本帧，或跳转至回放中心检查已录制的 17 点骨骼结果。"
+        )
+        self.train_card2_title.setText("External Labeling & Guide" if en else "外部标注工具与教程")
+        self.train_card2_desc.setText(
+            "Launch standalone labeling tools for manual keypoint adjustment and dataset preparation."
+            if en
+            else "连接独立标注工作台执行人工点选、预标注修正与训练数据集导出。"
         )
         self.train_ann_btn.setText("Open Annotator (Manual)" if en else "打开标注与训练（人工点选）")
         self.train_cap_btn.setText("Capture Frame to Project" if en else "抓取当前画面到标注项目")
@@ -1216,11 +1422,6 @@ class StationMainWindow(W.QMainWindow):
         self.train_guide_btn.setText("Open Labeling Guide" if en else "打开标注/训练教程")
         self.train_out_btn.setText("Open Output Folder" if en else "打开采集/导出目录")
         self.train_vid_btn.setText("Open Video Replay (17-pt)" if en else "打开视频回看（17 点骨架）")
-
-        self.device_dialog.set_language(self._lang)
-        self._sync_model_options()
-        self.replay_page.set_language(self._lang)
-        self._update_connect_button_text()
 
     def _open_readme(self):
         readme = S.REPO / "README.md"
@@ -1232,11 +1433,17 @@ class StationMainWindow(W.QMainWindow):
         dlg = W.QDialog(self)
         dlg.setWindowTitle("About" if en else "关于本软件")
         dlg.setWindowIcon(_load_window_icon())
-        dlg.setFixedSize(430, 228)
+        dlg.setFixedSize(440, 236)
         dlg.setWindowFlags(dlg.windowFlags() & ~C.Qt.WindowContextHelpButtonHint)
 
         outer = W.QVBoxLayout(dlg)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        accent = W.QFrame()
+        accent.setObjectName("dialogAccentBar")
+        accent.setFixedHeight(3)
+        outer.addWidget(accent)
 
         body = W.QWidget()
         body.setObjectName("deviceDialogBody")
@@ -1299,7 +1506,7 @@ class StationMainWindow(W.QMainWindow):
         d.body_model_combo.currentIndexChanged.connect(self._on_body_model_changed)
         d.hand_model_combo.currentIndexChanged.connect(self._on_hand_model_changed)
         d.exec_combo.currentIndexChanged.connect(self._on_exec_changed)
-        d.connect_btn.clicked.connect(self.start_capture)
+        d.connect_btn.clicked.connect(lambda: self.start_capture(from_retry=False))
         d.disconnect_btn.clicked.connect(self.disconnect_capture)
 
     def _load_saved_config(self):
@@ -1307,7 +1514,6 @@ class StationMainWindow(W.QMainWindow):
         if isinstance(cfg.get("drawer_open"), bool):
             self.set_drawer_open(cfg["drawer_open"])
         exec_file = S.config_dir() / "execution_device.txt"
-        # 默认 GPU 优先（index 0），只有明确写 cpu 时切到仅 CPU
         if exec_file.is_file() and exec_file.read_text(encoding="utf-8", errors="ignore").strip().lower() == "cpu":
             self.device_dialog.exec_combo.setCurrentIndex(1)
         else:
@@ -1346,7 +1552,6 @@ class StationMainWindow(W.QMainWindow):
             if item is not None:
                 item.setEnabled(ready)
 
-        # 优先恢复已保存且实际就绪的模型，否则自动选用第一个就绪的 17 点模型
         first_body = next((i for i, ok in enumerate(self._body_ready) if ok), 0)
         self._last_body_choice = first_body
         body_saved = S.config_dir() / "body_model.txt"
@@ -1429,11 +1634,17 @@ class StationMainWindow(W.QMainWindow):
         dlg = W.QDialog(self)
         dlg.setWindowTitle("Connected" if en else "连接成功")
         dlg.setWindowIcon(_load_window_icon())
-        dlg.setFixedSize(360, 168)
+        dlg.setFixedSize(370, 178)
         dlg.setWindowFlags(dlg.windowFlags() & ~C.Qt.WindowContextHelpButtonHint)
 
         outer = W.QVBoxLayout(dlg)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        accent = W.QFrame()
+        accent.setObjectName("dialogAccentBar")
+        accent.setFixedHeight(3)
+        outer.addWidget(accent)
+
         body = W.QWidget()
         body.setObjectName("deviceDialogBody")
         col = W.QVBoxLayout(body)
@@ -1497,9 +1708,41 @@ class StationMainWindow(W.QMainWindow):
         if self._retry_timer.isActive():
             self._retry_timer.stop()
 
-    def start_capture(self):
+    def _set_recording_state(self, active, write_ctrl=True):
+        self._recording = bool(active)
+        if write_ctrl:
+            ctrl = self._worker_output / "record_control.txt"
+            ctrl.parent.mkdir(parents=True, exist_ok=True)
+            ctrl.write_text("on" if self._recording else "off", encoding="utf-8")
+        self.record_btn.setText(
+            self._tr("■ 停止录制" if self._recording else "● 开始录制", "■ Stop Rec" if self._recording else "● Start Rec")
+        )
+        self.record_btn.setStyleSheet(
+            "background-color: #9F1239; color: #FFFFFF; border: 1px solid #F43F5E; border-radius: 5px; padding: 4px 10px;"
+            if self._recording
+            else ""
+        )
+        self._set_badge(
+            self.record_badge,
+            self._tr("录制中" if self._recording else "未录制", "Recording" if self._recording else "Not Rec"),
+            "err" if self._recording else "idle",
+        )
+
+    def start_capture(self, from_retry=False):
         if self._worker_proc is not None:
             return
+        d = self.device_dialog
+        if not from_retry:
+            devs = d.populate_devices(force=True)
+            if not devs or not d.device_combo.currentData():
+                msg = self._tr(
+                    "未检测到已接入的红外相机。\n请确认相机已插好 USB 接口后点击「刷新设备」。",
+                    "No IR camera detected.\nPlease check the USB cable and click Refresh.",
+                )
+                self.append_log(self._tr("连接取消：未检测到红外相机。", "Connect aborted: no IR camera detected."))
+                W.QMessageBox.warning(self, self._tr("未检测到相机", "Camera Not Found"), msg)
+                return
+
         self.cancel_capture_retry()
         self._worker_stopping = False
         self._connect_notified = False
@@ -1513,6 +1756,8 @@ class StationMainWindow(W.QMainWindow):
         self._last_depth_image = G.QImage()
         self._worker_output = self._output_dir / "hand_face_viewer"
         self._worker_output.mkdir(parents=True, exist_ok=True)
+        self._worker_rotate_deg = self._rotate_deg
+        self._set_recording_state(False, write_ctrl=True)
         stop_file = self._worker_output / "stop.request"
         if stop_file.is_file():
             try:
@@ -1520,11 +1765,9 @@ class StationMainWindow(W.QMainWindow):
             except OSError:
                 pass
 
-        d = self.device_dialog
         mode = "local"
         fps_text = d.fps_combo.currentText()
         fps_val = 0 if d.fps_combo.currentIndex() == 0 else int(fps_text)
-        # index 0 = GPU 优先（auto 自动回退 CPU），index 1 = 仅 CPU
         provider = "cpu-test" if d.exec_combo.currentIndex() == 1 else "auto"
         body_key = S.BODY_MODELS[max(0, d.body_model_combo.currentIndex())][0]
         hand_key = S.HAND_MODELS[max(0, d.hand_model_combo.currentIndex())][0]
@@ -1542,7 +1785,7 @@ class StationMainWindow(W.QMainWindow):
                 hand_key=hand_key,
                 perf_index=d.perf_combo.currentIndex(),
                 pose_conf=d.pose_conf_spin.value(),
-                rotate=self._rotate_deg,
+                rotate=self._worker_rotate_deg,
             )
         except ValueError as err:
             self.append_log(f"无法启动采集：{err}")
@@ -1559,7 +1802,7 @@ class StationMainWindow(W.QMainWindow):
         proc.finished.connect(self._on_worker_finished)
         proc.start(exe, argv)
         if not proc.waitForStarted(3000):
-            self.append_log("启动采集进程超时。")
+            self.append_log(self._tr("启动采集进程超时。", "Timed out starting capture process."))
             return
 
         self._worker_proc = proc
@@ -1573,6 +1816,7 @@ class StationMainWindow(W.QMainWindow):
         self.cancel_capture_retry()
         self._worker_retries = 0
         self._worker_stopping = True
+        self._set_recording_state(False, write_ctrl=True)
         if self._worker_proc is None:
             self._reset_capture_ui()
             return
@@ -1588,9 +1832,10 @@ class StationMainWindow(W.QMainWindow):
             self._worker_proc.waitForFinished(1200)
         self._worker_proc = None
         self._reset_capture_ui()
-        self.append_log("已断开并释放相机。")
+        self.append_log(self._tr("已断开并释放相机。", "Disconnected and released camera."))
 
     def _reset_capture_ui(self):
+        self._set_recording_state(False, write_ctrl=False)
         self.device_dialog.connect_btn.setEnabled(True)
         self.device_dialog.disconnect_btn.setEnabled(False)
         self._set_badge(self.backend_badge, self._tr("后端 未连接", "Backend Idle"), "idle")
@@ -1629,7 +1874,7 @@ class StationMainWindow(W.QMainWindow):
         self._worker_retries += 1
         self.device_dialog.connect_btn.setEnabled(False)
         self.device_dialog.disconnect_btn.setEnabled(True)
-        self._set_badge(self.cam_badge, "相机 重试中", "warn")
+        self._set_badge(self.cam_badge, self._tr("相机 重试中", "Cam Retrying"), "warn")
         tip = f"{err_msg or '相机未就绪'} · {delay // 1000} 秒后第 {self._worker_retries} 次重试"
         if prod:
             tip = f"[{prod}] {tip}"
@@ -1638,7 +1883,7 @@ class StationMainWindow(W.QMainWindow):
 
     def _on_retry_timeout(self):
         if not self._closing and not self._worker_stopping:
-            self.start_capture()
+            self.start_capture(from_retry=True)
 
     # ---------------- 真实帧刷新（同时支持本机 PNG 与共享内存 mmap） ----------------
 
@@ -1659,7 +1904,6 @@ class StationMainWindow(W.QMainWindow):
             return
         folder = self._worker_output
 
-        # 1) 优先尝试零拷贝共享内存预览（支持 30 FPS 流畅刷新，BGR24 格式）
         mmap_path, _ = self._fresh_file(folder / "preview.mmap")
         frame = S.mmap_frame(mmap_path, self._last_mmap_ver) if mmap_path else None
         if frame is not None:
@@ -1673,7 +1917,6 @@ class StationMainWindow(W.QMainWindow):
                 self._last_raw_image = qimg
                 self._last_depth_image = G.QImage()
         else:
-            # 2) 本机采集模式输出 latest_preview.png + latest_depth.png（校验完整 PNG 尾标识避免半帧报错）
             ir_path = folder / "latest_preview.png"
             if ir_path.is_file():
                 try:
@@ -1706,6 +1949,7 @@ class StationMainWindow(W.QMainWindow):
         kp = S.read_json(kp_path) if kp_path and kp_mt != self._last_kp_mtime else None
         stats = S.read_json(stats_path) if stats_path and (kp or stats_mt != self._last_stats_mtime) else None
 
+        flip_h, flip_v, extra_rot = self._effective_flip()
         if not self._last_raw_image.isNull():
             self._notify_connected_once()
             display_img = draw_skeleton_overlay(
@@ -1714,10 +1958,12 @@ class StationMainWindow(W.QMainWindow):
                 conf_threshold=self._conf_threshold,
                 face_mode=self._face_mode,
                 mirror=self._mirror_x,
+                rotate_180=extra_rot,
             )
             self.main_viewport.set_image(display_img)
         if not self._last_depth_image.isNull():
-            self.drawer_depth_view.set_image(self._last_depth_image)
+            dep = self._last_depth_image.mirrored(flip_h, flip_v) if (flip_h or flip_v) else self._last_depth_image
+            self.drawer_depth_view.set_image(dep)
 
         if kp:
             self._last_kp_mtime = kp_mt
@@ -1744,19 +1990,12 @@ class StationMainWindow(W.QMainWindow):
             if self._worker_proc is not None:
                 self._notify_connected_once()
 
-    def apply_keypoints_frame(self, kp, stats=None):
-        """解析一帧骨骼与深度数据，刷新角标、黑底骨骼与 17 行关节表。"""
-        self._last_keypoints = kp
-        self._last_stats = stats or {}
-        self._processed_frames += 1
-        stale = bool(kp.get("stale"))
-        people = kp.get("people") or []
-        hands = kp.get("hands21") or []
-        seq = kp.get("sequence", 0)
-
-        if not stale and people and self._worker_retries:
-            self._worker_retries = 0
-            self.append_log("相机已恢复，重试计数清零")
+    def _refresh_stats_badges(self, kp, stats):
+        stale = bool((kp or {}).get("stale"))
+        people = (kp or {}).get("people") or []
+        hands = (kp or {}).get("hands21") or []
+        seq = (kp or {}).get("sequence")
+        seq = 0 if seq is None else seq
 
         body_pts = 0
         if people:
@@ -1806,11 +2045,27 @@ class StationMainWindow(W.QMainWindow):
             else f"帧 {seq} · 17点骨骼 {ms_val:.0f} ms · {'在线' if not stale else '等待目标'}"
         )
 
+    def apply_keypoints_frame(self, kp, stats=None):
+        """解析一帧骨骼与深度数据，刷新角标、全息黑底骨骼与 17 行双语关节表。"""
+        self._last_keypoints = kp
+        self._last_stats = stats or {}
+        self._processed_frames += 1
+        stale = bool(kp.get("stale"))
+        people = kp.get("people") or []
+
+        if not stale and people and self._worker_retries:
+            self._worker_retries = 0
+            self.append_log(self._tr("相机已恢复，重试计数清零", "Camera recovered; retry counter reset."))
+
+        self._refresh_stats_badges(kp, self._last_stats)
+
+        _fh, _fv, extra_rot = self._effective_flip()
         skel_img = render_skeleton_image(
             kp,
             conf_threshold=self._conf_threshold,
             face_mode=self._face_mode,
             mirror=self._mirror_x,
+            rotate_180=extra_rot,
         )
         self.drawer_skel_view.set_image(skel_img)
 
@@ -1824,11 +2079,13 @@ class StationMainWindow(W.QMainWindow):
             return
         pose, ranges = extract_pose17(people[0])
         verified = bool((kp.get("sdk_range") or {}).get("scale_verified"))
-        angle_map = compute_joint_angles(pose)
+        lang = self._lang
+        names = BODY17_NAMES_EN if lang == "en" else BODY17_NAMES
+        angle_map = compute_joint_angles(pose, lang=lang)
 
         rows = []
         for idx, row in enumerate(pose[:17]):
-            name = BODY17_NAMES[idx] if idx < len(BODY17_NAMES) else f"关节 {idx}"
+            name = names[idx] if idx < len(names) else f"Joint {idx}"
             conf = float(row[3]) if len(row) >= 4 else 0.0
             vis_str = f"{conf:.2f}"
             rng = ranges[idx] if idx < len(ranges) else {}
@@ -1836,10 +2093,10 @@ class StationMainWindow(W.QMainWindow):
                 raw_v = rng.get("raw_value", 0)
                 meters = rng.get("meters")
                 dist_str = f"{raw_v} (~{meters * 100:.1f}cm{'*' if not verified else ''})" if meters is not None else str(raw_v)
-                status_str = "正常"
+                status_str = range_reason_text("ok", lang=lang)
             else:
                 dist_str = "--"
-                status_str = range_reason_text(rng.get("reason") if isinstance(rng, dict) else "missing")
+                status_str = range_reason_text(rng.get("reason") if isinstance(rng, dict) else "missing", lang=lang)
             ang_str = angle_map.get(name, "")
             px = float(row[0]) if len(row) >= 2 else 0.0
             py = float(row[1]) if len(row) >= 2 else 0.0
@@ -1868,11 +2125,19 @@ class StationMainWindow(W.QMainWindow):
             return
         px = float(self._last_joint_rows[row][5]) / 640.0
         py = float(self._last_joint_rows[row][6]) / 480.0
+        flip_h, flip_v, _ = self._effective_flip()
+        if flip_h:
+            px = 1.0 - px
+        if flip_v:
+            py = 1.0 - py
         pt = (max(0.0, min(1.0, px)), max(0.0, min(1.0, py)))
         self.main_viewport.set_highlight(pt)
 
     def _on_viewport_hover(self, nx, ny, cx, cy):
-        text = S.probe_depth_raw(self._worker_output / "latest_depth16.raw", nx, ny, self._depth_scale_m)
+        flip_h, flip_v, _ = self._effective_flip()
+        sx = (1.0 - nx) if flip_h else nx
+        sy = (1.0 - ny) if flip_v else ny
+        text = S.probe_depth_raw(self._worker_output / "latest_depth16.raw", sx, sy, self._depth_scale_m, lang=self._lang)
         if not text:
             self.probe_label.hide()
             return
@@ -1887,7 +2152,7 @@ class StationMainWindow(W.QMainWindow):
 
     def export_joint_csv(self):
         if not self._last_joint_rows:
-            self.append_log("本帧还没有 17 点关节数据可导出")
+            self.append_log(self._tr("本帧还没有 17 点关节数据可导出", "No 17-pt joint data to export"))
             W.QMessageBox.information(
                 self,
                 self._tr("导出本帧数据", "Export CSV"),
@@ -1896,12 +2161,18 @@ class StationMainWindow(W.QMainWindow):
             return None
         self._output_dir.mkdir(parents=True, exist_ok=True)
         target = self._output_dir / f"joint17_data_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+        header = (
+            ["Joint", "Conf", "Distance", "Status", "Angle", "X_px", "Y_px"]
+            if self._lang == "en"
+            else ["关节", "可见性", "距离(原始→按毫米换算)", "状态", "角度(平=图像平面角)", "X像素", "Y像素"]
+        )
         with target.open("w", encoding="utf-8-sig", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["关节", "可见性", "距离(原始→按毫米换算)", "状态", "角度(平=图像平面角)", "X像素", "Y像素"])
+            writer.writerow(header)
             for row in self._last_joint_rows:
                 writer.writerow(row)
-        self.append_log(f"已导出本帧关节数据：{target}")
+        self.append_log(self._tr(f"已导出本帧关节数据：{target}", f"Exported joint CSV: {target}"))
+        self._show_toast(self._tr(f"已导出表格：{target.name}", f"Exported CSV: {target.name}"), kind="good")
         return target
 
     def export_result_json(self):
@@ -1915,13 +2186,14 @@ class StationMainWindow(W.QMainWindow):
         self._output_dir.mkdir(parents=True, exist_ok=True)
         target = self._output_dir / f"keypoints_{time.strftime('%Y%m%d_%H%M%S')}.json"
         target.write_text(json.dumps(self._last_keypoints, ensure_ascii=False, indent=2), encoding="utf-8")
-        self.append_log(f"已保存当前结果：{target}")
+        self.append_log(self._tr(f"已保存当前结果：{target}", f"Saved result JSON: {target}"))
+        self._show_toast(self._tr(f"已保存结果：{target.name}", f"Saved JSON: {target.name}"), kind="good")
         return target
 
     def save_snapshot(self):
         img = self.main_viewport.image()
         if img.isNull():
-            self.append_log("当前没有可保存的画面")
+            self.append_log(self._tr("当前没有可保存的画面", "No frame available to save"))
             W.QMessageBox.information(
                 self,
                 self._tr("保存当前画面", "Save Snapshot"),
@@ -1932,33 +2204,29 @@ class StationMainWindow(W.QMainWindow):
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"snapshot_{time.strftime('%H%M%S')}.png"
         img.save(str(target), "PNG")
-        self.append_log(f"已保存画面：{target}")
-        W.QMessageBox.information(
-            self,
-            self._tr("保存成功", "Snapshot Saved"),
-            self._tr(f"当前画面已保存到：\n{target}", f"Saved snapshot to:\n{target}"),
-        )
+        self.append_log(self._tr(f"已保存画面：{target}", f"Saved snapshot: {target}"))
+        self._show_toast(self._tr(f"已保存截图：{target.name}", f"Saved Snapshot: {target.name}"), kind="good")
         return target
 
     def toggle_recording(self):
-        self._recording = not self._recording
-        ctrl = self._worker_output / "record_control.txt"
-        ctrl.parent.mkdir(parents=True, exist_ok=True)
-        ctrl.write_text("on" if self._recording else "off", encoding="utf-8")
-        self.record_btn.setText(
-            self._tr("■ 停止录制" if self._recording else "● 开始录制", "■ Stop Rec" if self._recording else "● Start Rec")
+        if self._worker_proc is None:
+            if self._recording:
+                self._set_recording_state(False, write_ctrl=True)
+                return
+            W.QMessageBox.information(
+                self,
+                self._tr("开始录制", "Start Recording"),
+                self._tr("请先连接红外相机后再开始录制会话。", "Please connect the camera before starting a recording."),
+            )
+            return
+        self._set_recording_state(not self._recording, write_ctrl=True)
+        self.append_log(
+            self._tr("开始录制会话" if self._recording else "已停止录制", "Recording started" if self._recording else "Recording stopped")
         )
-        self.record_btn.setStyleSheet(
-            "background-color: #9F1239; color: #FFFFFF; border: 1px solid #F43F5E; border-radius: 4px; padding: 4px 10px;"
-            if self._recording
-            else ""
+        self._show_toast(
+            self._tr("● 正在录制会话…" if self._recording else "■ 录制已停止并保存", "● Recording…" if self._recording else "■ Recording saved"),
+            kind="warn" if self._recording else "good",
         )
-        self._set_badge(
-            self.record_badge,
-            self._tr("录制中" if self._recording else "未录制", "Recording" if self._recording else "Not Rec"),
-            "err" if self._recording else "idle",
-        )
-        self.append_log("开始录制会话" if self._recording else "已停止录制")
 
     # ---------------- ROI 编辑 ----------------
 
@@ -1971,7 +2239,7 @@ class StationMainWindow(W.QMainWindow):
         self.roi_btn.style().unpolish(self.roi_btn)
         self.roi_btn.style().polish(self.roi_btn)
         self.main_viewport.set_roi_editing(self._roi_editing)
-        self.roi_panel.setVisible(self._roi_editing)
+        self.roi_panel.setVisible(self._roi_editing and not self._viewport_fullscreen)
         if self._roi_editing:
             cfg = S.load_roi_config()
             self.roi_min_frames.setValue(cfg["min_frames"])
@@ -1983,12 +2251,14 @@ class StationMainWindow(W.QMainWindow):
     def _save_roi(self):
         regions = self.main_viewport.roi_regions()
         S.save_roi_config(regions, self.roi_min_frames.value(), self.roi_grace.value())
-        self.append_log(f"ROI 已保存 {len(regions)} 个区域 → config/roi.json")
+        self.append_log(self._tr(f"ROI 已保存 {len(regions)} 个区域 → config/roi.json", f"Saved {len(regions)} ROI zone(s)"))
+        self._show_toast(self._tr(f"已保存 {len(regions)} 个 ROI 区域", f"Saved {len(regions)} ROI zone(s)"), kind="good")
 
     def _clear_roi(self):
         self.main_viewport.clear_all_roi()
         S.save_roi_config([], self.roi_min_frames.value(), self.roi_grace.value())
-        self.append_log("ROI 已清空并写入空配置")
+        self.append_log(self._tr("ROI 已清空并写入空配置", "Cleared ROI zones"))
+        self._show_toast(self._tr("已清空 ROI 区域", "Cleared ROI zones"), kind="ok")
 
     def _on_roi_changed(self, regions):
         S.save_roi_config(regions, self.roi_min_frames.value(), self.roi_grace.value())
@@ -2015,7 +2285,7 @@ class StationMainWindow(W.QMainWindow):
 
     def _diagnostics_text(self):
         d = self.device_dialog
-        devs = S.ms01_devices()
+        devs = S.ms01_devices(force=False)
         pid = self._worker_proc.processId() if self._worker_proc is not None else 0
         people_cnt = len((self._last_keypoints or {}).get("people") or [])
         hands_list = (self._last_keypoints or {}).get("hands21") or []
@@ -2068,13 +2338,14 @@ class StationMainWindow(W.QMainWindow):
             ]
         return "\n".join(lines)
 
-    def _refresh_device_page(self, force=False):
-        if force or self.page_stack.currentIndex() == self.DEVICE_TAB:
-            self.device_status_lbl.setText(self._diagnostics_text())
+    def _copy_logs(self):
+        W.QApplication.clipboard().setText(self.log_box.toPlainText())
+        self._show_toast(self._tr("日志已复制到剪贴板", "Logs copied to clipboard"), kind="ok")
 
-    def _copy_diagnostics(self):
-        W.QApplication.clipboard().setText(self._diagnostics_text())
-        self.append_log("诊断信息已复制到剪贴板")
+    def _copy_diagnostics(self, text=None):
+        W.QApplication.clipboard().setText(text if text is not None else self._diagnostics_text())
+        self.append_log(self._tr("诊断信息已复制到剪贴板", "Diagnostics copied to clipboard"))
+        self._show_toast(self._tr("诊断信息已复制", "Diagnostics copied"), kind="ok")
 
     def append_log(self, text):
         stamp = time.strftime("%H:%M:%S")
@@ -2093,33 +2364,50 @@ class StationMainWindow(W.QMainWindow):
         legacy_ui = self._runtime_dir / "app" / "StationUI.exe"
         if legacy_ui.is_file():
             subprocess.Popen([str(legacy_ui)], cwd=str(legacy_ui.parent))
-            self.append_log(f"已打开标注窗口：{legacy_ui}")
+            self.append_log(self._tr(f"已打开标注窗口：{legacy_ui}", f"Opened annotator: {legacy_ui}"))
         else:
-            W.QMessageBox.information(self, "标注与训练", f"未找到独立标注工具：\n{legacy_ui}")
+            W.QMessageBox.information(
+                self,
+                self._tr("标注与训练", "Label & Train"),
+                self._tr(f"未找到独立标注工具：\n{legacy_ui}", f"Standalone annotator not found:\n{legacy_ui}"),
+            )
 
     def _capture_to_annotation(self):
         if self._last_raw_image.isNull():
-            W.QMessageBox.information(self, "提示", "当前还没有红外画面可抓取。")
+            W.QMessageBox.information(
+                self,
+                self._tr("提示", "Notice"),
+                self._tr("当前还没有红外画面可抓取。", "No live IR frame to capture yet."),
+            )
             return
         target_dir = self._output_dir / "annotation_captures"
         target_dir.mkdir(parents=True, exist_ok=True)
         img_path = target_dir / f"ir_{time.strftime('%Y%m%d_%H%M%S')}.png"
         self._last_raw_image.save(str(img_path))
-        self.append_log(f"已抓取当前画面到标注目录：{img_path}")
+        self.append_log(self._tr(f"已抓取当前画面到标注目录：{img_path}", f"Captured frame to {img_path}"))
+        self._show_toast(self._tr(f"已抓取样本：{img_path.name}", f"Captured: {img_path.name}"), kind="good")
 
     def _open_training_studio(self):
         path = Path(S.training_studio_path())
         if path.is_dir():
             self._open_folder(path)
         else:
-            W.QMessageBox.information(self, "标注", f"未找到标注工作台：\n{path}")
+            W.QMessageBox.information(
+                self,
+                self._tr("标注", "Labeling Studio"),
+                self._tr(f"未找到标注工作台：\n{path}", f"Labeling studio folder not found:\n{path}"),
+            )
 
     def _open_training_guide(self):
         guide = Path(S.training_studio_path()) / "教程.md"
         if guide.is_file() and os.name == "nt":
             os.startfile(str(guide))
         else:
-            W.QMessageBox.information(self, "标注", f"未找到教程：{guide}")
+            W.QMessageBox.information(
+                self,
+                self._tr("标注教程", "Labeling Guide"),
+                self._tr(f"未找到教程：{guide}", f"Labeling guide not found:\n{guide}"),
+            )
 
     # ---------------- 截图导出与关闭 ----------------
 
@@ -2129,14 +2417,14 @@ class StationMainWindow(W.QMainWindow):
         self._select_rail(self.LIVE_TAB)
         W.QApplication.processEvents()
         self.grab().save(str(out_dir / "qt-parity-ui.png"))
-        self._select_rail(self.DEVICE_TAB)
-        W.QApplication.processEvents()
-        self.grab().save(str(out_dir / "qt-parity-device-page.png"))
         self._select_rail(self.REPLAY_TAB)
         W.QApplication.processEvents()
         self.grab().save(str(out_dir / "qt-parity-replay.png"))
+        self._select_rail(self.TRAIN_TAB)
+        W.QApplication.processEvents()
+        self.grab().save(str(out_dir / "qt-parity-train.png"))
         self._select_rail(self.LIVE_TAB)
-        self.device_dialog.populate_devices()
+        self.device_dialog.populate_devices(force=False)
         self.device_dialog.show()
         W.QApplication.processEvents()
         self.device_dialog.grab().save(str(out_dir / "qt-parity-device.png"))
@@ -2146,7 +2434,6 @@ class StationMainWindow(W.QMainWindow):
     def closeEvent(self, event):
         self._closing = True
         self._tick.stop()
-        self._dev_tick.stop()
         self.cancel_capture_retry()
         self.disconnect_capture()
         super().closeEvent(event)

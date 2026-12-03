@@ -1,4 +1,4 @@
-"""嵌入主界面的红外录制回放页组件（1:1 对齐 ui_auto_replay.png 与 StationReplay.cs）。"""
+"""嵌入主界面的红外录制回放页组件（支持逐帧回放、倍速、双语与立体卡片布局）。"""
 
 import json
 import os
@@ -7,12 +7,14 @@ import time
 from pathlib import Path
 from PyQt5 import QtCore as C, QtGui as G, QtWidgets as W
 
-from renderer import BODY17_EDGES, HAND_EDGES, draw_skeleton_overlay, extract_pose17
+from renderer import draw_skeleton_overlay
 
 REPO = Path(__file__).resolve().parents[2]
+PYTHON_DIR = REPO / "station" / "python"
 SERVICE_DIR = REPO / "station" / "python" / "service"
-if str(SERVICE_DIR) not in sys.path:
-    sys.path.insert(0, str(SERVICE_DIR))
+for _p in (PYTHON_DIR, SERVICE_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 
 def _format_duration(ms):
@@ -28,6 +30,22 @@ def _format_size(num_bytes):
     return f"{max(1, round(num_bytes / 1024.0))} KB"
 
 
+def _numpy_to_qimage(arr):
+    if arr is None:
+        return G.QImage()
+    try:
+        h, w = arr.shape[:2]
+        if arr.ndim == 2:
+            raw = arr.tobytes()
+            return G.QImage(raw, w, h, w, G.QImage.Format_Grayscale8).copy()
+        if arr.ndim == 3 and arr.shape[2] >= 3:
+            rgb = arr[:, :, :3].copy()
+            return G.QImage(rgb.data, w, h, w * 3, G.QImage.Format_RGB888).copy()
+    except Exception:
+        pass
+    return G.QImage()
+
+
 class ReplayPageWidget(W.QWidget):
     """在主界面回放页签内列出录制会话并支持逐帧、倍速播放与叠加骨骼。"""
 
@@ -41,22 +59,27 @@ class ReplayPageWidget(W.QWidget):
         self.setObjectName("subPage")
 
         root = W.QHBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)
+        root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(12)
 
-        # 左侧会话列表区
-        left = W.QVBoxLayout()
-        left.setSpacing(6)
+        # 左侧会话列表立体卡片
+        left_card = W.QFrame()
+        left_card.setObjectName("glassCard")
+        left_card.setFixedWidth(322)
+        left = W.QVBoxLayout(left_card)
+        left.setContentsMargins(12, 12, 12, 12)
+        left.setSpacing(8)
+
         self.title_lbl = W.QLabel("会话录制")
-        self.title_lbl.setStyleSheet("font-size: 11pt; font-weight: bold; color: #FFFFFF;")
+        self.title_lbl.setStyleSheet("font-size: 11.5pt; font-weight: bold; color: #F8FAFC; background: transparent;")
         self.hint_lbl = W.QLabel('录制在“实时感知”右侧面板：点“● 开始录制”')
-        self.hint_lbl.setStyleSheet("font-size: 8.5pt; color: #8CAAC0;")
+        self.hint_lbl.setWordWrap(True)
+        self.hint_lbl.setStyleSheet("font-size: 8.5pt; color: #8CAAC0; background: transparent;")
         left.addWidget(self.title_lbl)
         left.addWidget(self.hint_lbl)
 
         self.session_table = W.QTableWidget(0, 4)
         self.session_table.setObjectName("jointTable")
-        self.session_table.setFixedWidth(290)
         self.session_table.setHorizontalHeaderLabels(["会话", "帧", "时长", "大小"])
         self.session_table.verticalHeader().setVisible(False)
         self.session_table.setEditTriggers(W.QAbstractItemView.NoEditTriggers)
@@ -71,34 +94,39 @@ class ReplayPageWidget(W.QWidget):
         left.addWidget(self.session_table, 1)
 
         btn_row = W.QHBoxLayout()
-        btn_row.setSpacing(6)
+        btn_row.setSpacing(8)
         self.refresh_btn = W.QPushButton("刷新列表")
         self.refresh_btn.setObjectName("secondaryBtn")
         self.refresh_btn.clicked.connect(self.refresh_sessions)
         self.open_dir_btn = W.QPushButton("打开目录")
         self.open_dir_btn.setObjectName("secondaryBtn")
         self.open_dir_btn.clicked.connect(self._open_sessions_dir)
-        btn_row.addWidget(self.refresh_btn)
-        btn_row.addWidget(self.open_dir_btn)
-        btn_row.addStretch(1)
+        btn_row.addWidget(self.refresh_btn, 1)
+        btn_row.addWidget(self.open_dir_btn, 1)
         left.addLayout(btn_row)
-        root.addLayout(left)
+        root.addWidget(left_card)
 
-        # 右侧回放画面与控制条
-        right = W.QVBoxLayout()
-        right.setSpacing(6)
+        # 右侧回放画面与控制条立体卡片
+        right_card = W.QFrame()
+        right_card.setObjectName("glassCard")
+        right = W.QVBoxLayout(right_card)
+        right.setContentsMargins(14, 12, 14, 12)
+        right.setSpacing(8)
+
         self.meta_lbl = W.QLabel("IR jpeg 8 位 · 深度 uint16 未标定（SDK 原始单位）")
-        self.meta_lbl.setStyleSheet("color: #96B4C8; font-size: 9pt;")
+        self.meta_lbl.setStyleSheet("color: #7DD3FC; font-size: 9pt; font-weight: bold; background: transparent;")
         right.addWidget(self.meta_lbl)
 
         self.image_lbl = W.QLabel("请先在右侧“● 开始录制”生成会话，或选择左侧已有会话。")
         self.image_lbl.setAlignment(C.Qt.AlignCenter)
         self.image_lbl.setMinimumSize(360, 280)
-        self.image_lbl.setStyleSheet("background-color: #090F16; border: 1px solid #162230; color: #8CAAC0;")
+        self.image_lbl.setStyleSheet(
+            "background-color: #040912; border: 1px solid #1C385A; border-radius: 6px; color: #8CAAC0;"
+        )
         right.addWidget(self.image_lbl, 1)
 
         ctrl = W.QHBoxLayout()
-        ctrl.setSpacing(4)
+        ctrl.setSpacing(6)
         self.first_btn = W.QPushButton("|◀")
         self.prev_btn = W.QPushButton("◀")
         self.play_btn = W.QPushButton("播放 ▶")
@@ -106,10 +134,10 @@ class ReplayPageWidget(W.QWidget):
         self.last_btn = W.QPushButton("▶|")
         for b in (self.first_btn, self.prev_btn, self.next_btn, self.last_btn):
             b.setObjectName("secondaryBtn")
-            b.setFixedSize(34, 28)
+            b.setFixedSize(36, 30)
             b.setEnabled(False)
         self.play_btn.setObjectName("primaryBtn")
-        self.play_btn.setFixedSize(84, 28)
+        self.play_btn.setFixedSize(88, 30)
         self.play_btn.setEnabled(False)
 
         self.first_btn.clicked.connect(lambda: self._step_to(0))
@@ -120,10 +148,10 @@ class ReplayPageWidget(W.QWidget):
 
         self.speed_combo = W.QComboBox()
         self.speed_combo.addItems(["1.0x", "0.5x", "2.0x"])
-        self.speed_combo.setFixedWidth(68)
+        self.speed_combo.setFixedWidth(72)
         self.overlay_chk = W.QCheckBox("叠加骨骼")
         self.overlay_chk.setChecked(True)
-        self.overlay_chk.setStyleSheet("color: #DCEAF6; margin-left: 8px;")
+        self.overlay_chk.setStyleSheet("color: #DCEAF6; margin-left: 8px; background: transparent;")
         self.overlay_chk.toggled.connect(lambda: self.show_frame(self.timeline.value()))
 
         ctrl.addStretch(1)
@@ -140,13 +168,16 @@ class ReplayPageWidget(W.QWidget):
         right.addWidget(self.timeline)
 
         self.info_lbl = W.QLabel("未加载回放会话")
-        self.info_lbl.setStyleSheet("color: #96B4C8; font-size: 8.5pt;")
+        self.info_lbl.setStyleSheet("color: #96B4C8; font-size: 8.5pt; background: transparent;")
         right.addWidget(self.info_lbl)
-        root.addLayout(right, 1)
+        root.addWidget(right_card, 1)
 
         self.clock = C.QTimer(self)
         self.clock.setInterval(25)
         self.clock.timeout.connect(self.advance)
+
+    def _tr(self, zh, en):
+        return en if self._lang == "en" else zh
 
     def _sessions_dir(self):
         base = Path(self._sessions_root_fn())
@@ -182,8 +213,8 @@ class ReplayPageWidget(W.QWidget):
             self.session_table.selectRow(0)
         else:
             self.image_lbl.setPixmap(G.QPixmap())
-            self.image_lbl.setText("当前目录下还没有录制会话。")
-            self.info_lbl.setText("未发现回放会话")
+            self.image_lbl.setText(self._tr("当前目录下还没有录制会话。", "No recorded sessions found in current folder."))
+            self.info_lbl.setText(self._tr("未发现回放会话", "No replay sessions found"))
             self._set_controls_enabled(False)
 
     def _session_summary(self, path):
@@ -195,8 +226,10 @@ class ReplayPageWidget(W.QWidget):
             try:
                 data = json.loads(manifest.read_text(encoding="utf-8"))
                 frames_cnt = str(data.get("frames", "--"))
-                if "duration_ms" in data:
+                if "duration_ms" in data and data["duration_ms"] is not None:
                     dur_text = _format_duration(data["duration_ms"])
+                elif "duration_s" in data and data["duration_s"] is not None:
+                    dur_text = _format_duration(float(data["duration_s"]) * 1000.0)
             except Exception:
                 pass
         return frames_cnt, dur_text, _format_size(size_bytes)
@@ -224,12 +257,12 @@ class ReplayPageWidget(W.QWidget):
             from session_recorder import SessionReader
             reader = SessionReader(self._session_paths[row])
         except Exception as err:
-            self.info_lbl.setText(f"打开会话失败：{err}")
+            self.info_lbl.setText(self._tr(f"打开会话失败：{err}", f"Failed to open session: {err}"))
             self._set_controls_enabled(False)
             return
         if len(reader) == 0:
             reader.close()
-            self.info_lbl.setText("该会话暂无有效帧")
+            self.info_lbl.setText(self._tr("该会话暂无有效帧", "Session contains no valid frames"))
             self._set_controls_enabled(False)
             return
         self._reader = reader
@@ -247,11 +280,22 @@ class ReplayPageWidget(W.QWidget):
         idx = max(0, min(len(self._reader) - 1, index))
         self.timeline.setValue(idx)
 
+    def _read_ir_qimage(self, index):
+        if hasattr(self._reader, "ir_jpeg"):
+            raw = self._reader.ir_jpeg(index)
+            if raw:
+                qimg = G.QImage.fromData(raw)
+                if not qimg.isNull():
+                    return qimg
+        if hasattr(self._reader, "ir"):
+            return _numpy_to_qimage(self._reader.ir(index))
+        return G.QImage()
+
     def show_frame(self, index):
         if self._reader is None or index < 0 or index >= len(self._reader):
             return
         try:
-            image = G.QImage.fromData(self._reader.ir_jpeg(index))
+            image = self._read_ir_qimage(index)
             count = self._reader.people(index)
             kp = self._reader.keypoints(index) if hasattr(self._reader, "keypoints") else None
         except Exception:
@@ -262,7 +306,7 @@ class ReplayPageWidget(W.QWidget):
 
         if image.isNull():
             self.image_lbl.setPixmap(G.QPixmap())
-            self.image_lbl.setText("这一帧无法读取")
+            self.image_lbl.setText(self._tr("这一帧无法读取", "Unable to decode this frame"))
         else:
             self.image_lbl.setPixmap(
                 G.QPixmap.fromImage(image).scaled(
@@ -271,10 +315,17 @@ class ReplayPageWidget(W.QWidget):
             )
         time_ms = self._reader.timestamp_ms(index)
         total_ms = self._reader.timestamp_ms(len(self._reader) - 1)
-        self.info_lbl.setText(
-            f"帧 {index + 1}/{len(self._reader)} · {_format_duration(time_ms)} / {_format_duration(total_ms)} · "
-            f"{count if count is not None else '—'} 人 · 距离未标定，深度按 SDK 原始单位"
-        )
+        people_txt = count if count is not None else "—"
+        if self._lang == "en":
+            self.info_lbl.setText(
+                f"Frame {index + 1}/{len(self._reader)} · {_format_duration(time_ms)} / {_format_duration(total_ms)} · "
+                f"{people_txt} people · Uncalibrated raw SDK depth"
+            )
+        else:
+            self.info_lbl.setText(
+                f"帧 {index + 1}/{len(self._reader)} · {_format_duration(time_ms)} / {_format_duration(total_ms)} · "
+                f"{people_txt} 人 · 距离未标定，深度按 SDK 原始单位"
+            )
 
     def _draw_skeleton_overlay(self, image, kp):
         return draw_skeleton_overlay(image, kp, conf_threshold=0.4)
@@ -284,7 +335,7 @@ class ReplayPageWidget(W.QWidget):
         en = self._lang == "en"
         self.title_lbl.setText("Recorded Sessions" if en else "会话录制")
         self.hint_lbl.setText(
-            'Record in Live View drawer: click "● Start Rec"'
+            'Record in Live View panel: click "● Start Rec"'
             if en
             else '录制在“实时感知”右侧面板：点“● 开始录制”'
         )
@@ -307,6 +358,8 @@ class ReplayPageWidget(W.QWidget):
                 else "请先在右侧“● 开始录制”生成会话，或选择左侧已有会话。"
             )
             self.info_lbl.setText("No session loaded" if en else "未加载回放会话")
+        else:
+            self.show_frame(self.timeline.value())
 
     def pause(self):
         self.clock.stop()

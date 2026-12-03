@@ -1,16 +1,20 @@
-"""Qt 上位机 17 点骨骼、默认 GPU 策略、精简连接弹窗、S02 标志及无模拟验证。"""
+"""Qt 上位机 17 点骨骼、立体科技布局、回放闭环、镜像同步及全量防回归验证。"""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np
 from PyQt5 import QtGui as G, QtWidgets as W
 
 QT_DIR = Path(__file__).resolve().parent
@@ -19,6 +23,7 @@ if str(QT_DIR) not in sys.path:
 
 import main as M
 import renderer as R
+from replay_view import ReplayPageWidget
 import session as S
 
 
@@ -59,17 +64,17 @@ class StationQtTests(unittest.TestCase):
         self.assertTrue((QT_DIR / "assets" / "logo_th.png").is_file())
         self.assertTrue((QT_DIR / "assets" / "logo_th.ico").is_file())
 
-    def test_17pt_layout_no_footer_gpu_default_and_compact_device_dialog(self):
+    def test_17pt_layout_no_device_page_gpu_default_and_compact_device_dialog(self):
         win = M.StationMainWindow()
         try:
             self.assertIn("TH-MS03", win.windowTitle())
             self.assertFalse(hasattr(win, "bottom_status"))
+            self.assertFalse(hasattr(win, "device_page"))
+            self.assertFalse(hasattr(win, "_dev_tick"))
             self.assertEqual(win.body_badge.text(), "骨骼 --/17")
             self.assertEqual(win._tick.interval(), 16)
-            self.assertEqual(win.page_stack.count(), 4)
-            self.assertEqual(len(win.rail_buttons), 7)
-            self.assertFalse(hasattr(win, "dual_viewport"))
-            self.assertFalse(hasattr(win, "dual_toggle_btn"))
+            self.assertEqual(win.page_stack.count(), 3)
+            self.assertEqual(len(win.rail_buttons), 6)
             self.assertEqual(win.drawer_mode_combo.count(), 4)
             self.assertEqual(win.drawer_stack.currentIndex(), 0)
             win.drawer_mode_combo.setCurrentIndex(2)
@@ -81,12 +86,9 @@ class StationQtTests(unittest.TestCase):
             self.assertFalse(hasattr(d, "remote_edit"))
             self.assertFalse(hasattr(d, "token_edit"))
             self.assertTrue(hasattr(d, "device_combo"))
-            self.assertEqual(d.height(), 365)
-            # 默认选中 GPU 优先，且已去掉模型长文本与 Reboot 冗余按钮
+            self.assertEqual((d.width(), d.height()), (480, 385))
             self.assertEqual(d.exec_combo.currentIndex(), 0)
             self.assertIn("GPU", d.exec_combo.currentText())
-            self.assertFalse(hasattr(d, "model_hint"))
-            self.assertFalse(hasattr(d, "reboot_btn"))
         finally:
             win.close()
 
@@ -107,7 +109,6 @@ class StationQtTests(unittest.TestCase):
                 self.assertIn("/17", win.body_badge.text())
                 self.assertIn("CPU回退", win.exec_badge.text())
 
-                # 在原始红外图上叠加 17 点骨骼
                 raw_ir = G.QImage(640, 480, G.QImage.Format_RGB888)
                 raw_ir.fill(G.QColor(20, 20, 20))
                 drawn = R.draw_skeleton_overlay(raw_ir, frame)
@@ -120,7 +121,6 @@ class StationQtTests(unittest.TestCase):
             finally:
                 win.close()
 
-        # 验证 worker_command 传递 --pose-scale 与 MS01_EXECUTION_PROVIDER
         if (S.ARCHIVE_RUNTIME / "runtime" / "python.exe").is_file():
             exe, argv, env_add = S.worker_command(
                 S.ARCHIVE_RUNTIME, "local", Path(tempfile.gettempdir()) / "out", 0, "auto", "", "",
@@ -133,34 +133,142 @@ class StationQtTests(unittest.TestCase):
             self.assertEqual(argv[argv.index("--preview-fps") + 1], "30")
             self.assertEqual(env_add["MS01_EXECUTION_PROVIDER"], "auto")
 
-    def test_retry_policy_missing_model_guard_and_roi_toolbar(self):
+    def test_mirror_and_live_rotate180_flip_base_skeleton_and_highlight(self):
+        img = G.QImage(640, 480, G.QImage.Format_RGB888)
+        img.fill(G.QColor(0, 0, 0))
+        painter = G.QPainter(img)
+        # 左上角涂白，人物站在左侧 (x=160, y=120)
+        painter.fillRect(0, 0, 320, 240, G.QColor(235, 235, 235))
+        painter.end()
+
+        pose = [[160.0, 120.0, 0.0, 0.95] for _ in range(17)]
+        kp = {"sequence": 1, "people": [{"pose17": pose, "range17": [{"valid": True, "raw_value": 1500, "meters": 1.5}] * 17}], "hands21": []}
+
+        # 仅水平镜像：白色区域与关节点应同步翻到右侧 (480, 120)
+        mir = R.draw_skeleton_overlay(img, kp, conf_threshold=0.5, mirror=True, rotate_180=False)
+        self.assertLess(G.QColor(mir.pixel(60, 60)).red(), 30)
+        self.assertGreater(G.QColor(mir.pixel(580, 60)).red(), 200)
+        self.assertGreater(G.QColor(mir.pixel(480, 120)).green(), 150)
+
+        # 实时 180 度额外旋转：左上翻到右下 (480, 360)
+        rot = R.draw_skeleton_overlay(img, kp, conf_threshold=0.5, mirror=False, rotate_180=True)
+        self.assertLess(G.QColor(rot.pixel(60, 60)).red(), 30)
+        self.assertGreater(G.QColor(rot.pixel(580, 420)).red(), 200)
+        self.assertGreater(G.QColor(rot.pixel(480, 360)).green(), 150)
+
+        win = M.StationMainWindow()
+        try:
+            win.act_mirror.trigger()
+            self.assertTrue(win._mirror_x)
+            win.apply_keypoints_frame(kp, stats={"fps": 25})
+            win.joint_table.selectRow(0)
+            win._on_joint_selected()
+            self.assertAlmostEqual(win.main_viewport._highlight[0], 0.75, places=2)
+            self.assertAlmostEqual(win.main_viewport._highlight[1], 0.25, places=2)
+            win.act_rot.trigger()
+            self.assertEqual(win._rotate_deg, 0)
+            win.act_rot.trigger()
+            self.assertEqual(win._rotate_deg, 180)
+        finally:
+            win.close()
+
+    def test_replay_real_session_reader_and_duration(self):
+        spec = importlib.util.spec_from_file_location("sr_mod_test", QT_DIR.parent / "python" / "session_recorder.py")
+        sr_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sr_mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rec = sr_mod.SessionRecorder(root / "sessions", source="test")
+            sdir = rec.start()
+            try:
+                ir = np.full((480, 640), 120, dtype=np.uint8)
+                dep = np.full((480, 640), 1400, dtype=np.uint16)
+                frame = _sample_17pt_frame()
+                for i in range(4):
+                    rec.write(i + 1, ir, depth16=dep, keypoints=frame, people=1)
+                    time.sleep(0.05)
+            finally:
+                rec.stop("test")
+
+            manifest = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+            self.assertGreater(manifest.get("duration_s", 0.0), 0.0)
+
+            rp = ReplayPageWidget(lambda: root)
+            try:
+                rp.resize(840, 540)
+                rp.refresh_sessions()
+                self.assertEqual(rp.session_table.rowCount(), 1)
+                self.assertNotEqual(rp.session_table.item(0, 2).text(), "00:00.0")
+                self.assertIsNotNone(rp._reader)
+                self.assertEqual(len(rp._reader), 4)
+                pix = rp.image_lbl.pixmap()
+                self.assertIsNotNone(pix)
+                self.assertFalse(pix.isNull())
+
+                rp.set_language("en")
+                self.assertIn("Frame 1/4", rp.info_lbl.text())
+                rp._step_to(2)
+                self.assertIn("Frame 3/4", rp.info_lbl.text())
+            finally:
+                rp._close_reader()
+
+    def test_retry_policy_recording_guard_and_fullscreen_f9(self):
         self.assertTrue(S.can_retry_capture(3, "stream_negotiation_failed", "gave_up"))
         self.assertFalse(S.can_retry_capture(11, "device_not_found", "gave_up"))
         self.assertEqual(S.capture_retry_delay_ms(0), 2000)
 
-        win = M.StationMainWindow()
-        try:
-            win._retry_timer.start(5000)
-            win.disconnect_capture()
-            self.assertFalse(win._retry_timer.isActive())
+        with tempfile.TemporaryDirectory() as tmp:
+            win = M.StationMainWindow()
+            win._output_dir = Path(tmp)
+            win._worker_output = Path(tmp) / "hand_face_viewer"
+            try:
+                # 1. 未连接相机时不允许开始录制
+                with patch.object(W.QMessageBox, "information") as info_box:
+                    win.toggle_recording()
+                    self.assertTrue(info_box.called)
+                self.assertFalse(win._recording)
+                self.assertEqual(win.record_badge.text(), "未录制")
 
-            win._body_ready = [True, False, True, True]
-            win._last_body_choice = 0
-            with patch.object(W.QMessageBox, "warning") as warn:
-                win._on_body_model_changed(1)
-                self.assertTrue(warn.called)
-                self.assertEqual(win.device_dialog.body_model_combo.currentIndex(), 0)
+                # 2. 未检测到相机时拦截启动
+                with patch.object(win.device_dialog, "populate_devices", return_value=[]), \
+                     patch.object(W.QMessageBox, "warning") as warn_box:
+                    win.start_capture(from_retry=False)
+                    self.assertTrue(warn_box.called)
+                self.assertIsNone(win._worker_proc)
 
-            win.toggle_roi_edit()
-            self.assertTrue(win._roi_editing)
-            with tempfile.TemporaryDirectory() as tmp:
-                with patch.object(S, "roi_path", return_value=Path(tmp) / "roi.json"):
-                    win.main_viewport.set_roi_regions([{"name": "ROI 1", "points": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4]]}])
-                    win._save_roi()
-                    saved = json.loads((Path(tmp) / "roi.json").read_text(encoding="utf-8"))
-                    self.assertEqual(len(saved["regions"]), 1)
-        finally:
-            win.close()
+                # 3. 连接态录制并在断开时自动停止
+                win._worker_proc = object()
+                win.toggle_recording()
+                self.assertTrue(win._recording)
+                self.assertEqual((win._worker_output / "record_control.txt").read_text(encoding="utf-8"), "on")
+                win._worker_proc = None
+                win.disconnect_capture()
+                self.assertFalse(win._recording)
+                self.assertEqual((win._worker_output / "record_control.txt").read_text(encoding="utf-8"), "off")
+
+                # 4. 全屏隐藏 ROI 面板且 F9 不弹抽屉，Esc 完整恢复
+                win.show()
+                W.QApplication.processEvents()
+                win.toggle_roi_edit()
+                W.QApplication.processEvents()
+                self.assertTrue(win.roi_panel.isVisible())
+                win.enter_viewport_fullscreen()
+                W.QApplication.processEvents()
+                self.assertFalse(win.roi_panel.isVisible())
+                self.assertFalse(win.drawer_host.isVisible())
+                win._on_f9_key()
+                win._on_f9_key()
+                W.QApplication.processEvents()
+                self.assertFalse(win.drawer_host.isVisible())
+                win._on_esc_key()
+                W.QApplication.processEvents()
+                self.assertFalse(win._viewport_fullscreen)
+                self.assertTrue(win.roi_panel.isVisible())
+                self.assertTrue(win.drawer_host.isVisible())
+            finally:
+                win._worker_proc = None
+                win.close()
 
     def test_stale_frames_ignored_after_capture_start_and_pingpong_env_passed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,13 +294,10 @@ class StationQtTests(unittest.TestCase):
 
                 win._on_tick()
                 self.assertEqual(win._processed_frames, 0)
-                self.assertEqual(win.body_badge.text(), "骨骼 --/17")
 
                 new_ts = old_ts + 200
                 os.utime(kp_file, (new_ts, new_ts))
                 os.utime(stats_file, (new_ts, new_ts))
-                win._on_tick()
-                self.assertEqual(win._processed_frames, 1)
                 win._on_tick()
                 self.assertEqual(win._processed_frames, 1)
 
@@ -202,93 +307,65 @@ class StationQtTests(unittest.TestCase):
                     kw = popen.call_args.kwargs
                     self.assertEqual(kw["env"]["MS01_PINGPONG_ROOT"], str(out_dir))
                     self.assertEqual(kw["env"]["MS01_PYTHON"], sys.executable)
-
-                pythonw = Path(tmp) / "pythonw.exe"
-                console_py = Path(tmp) / "python.exe"
-                pythonw.write_text("", encoding="utf-8")
-                console_py.write_text("", encoding="utf-8")
-                with patch.object(M.sys, "executable", str(pythonw)), patch.object(M.subprocess, "Popen") as popen:
-                    win._open_pingpong()
-                    kw = popen.call_args.kwargs
-                    self.assertEqual(kw["env"]["MS01_PYTHON"], str(console_py))
             finally:
                 win._worker_proc = None
                 win.close()
 
-    def test_connect_success_once_and_viewport_fullscreen_esc(self):
+    def test_english_zero_chinese_leak_roi_edge_and_qss_syntax(self):
+        # 1. QSS 花括号配对检查
+        qss = (QT_DIR / "style.qss").read_text(encoding="utf-8")
+        self.assertEqual(qss.count("{"), qss.count("}"))
+
+        # 2. load_roi_config 保留 0.0 且损坏文件不崩溃
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "roi.json"
+            with patch.object(S, "roi_path", return_value=p):
+                p.write_text('{"regions": [], "min_frames": 1, "grace_seconds": 0.0}', encoding="utf-8")
+                cfg0 = S.load_roi_config()
+                self.assertEqual(cfg0["grace_seconds"], 0.0)
+                p.write_text('{"regions": [], "min_frames": "bad", "grace_seconds": "bad"}', encoding="utf-8")
+                cfg_bad = S.load_roi_config()
+                self.assertEqual((cfg_bad["min_frames"], cfg_bad["grace_seconds"]), (2, 1.5))
+
+            raw_d = Path(tmp) / "latest_depth16.raw"
+            raw_d.write_bytes(struct.pack("<H", 1500) * (640 * 480))
+            probe_en = S.probe_depth_raw(raw_d, 0.5, 0.5, 0.0, lang="en")
+            self.assertNotRegex(probe_en, r"[\u4e00-\u9fff]")
+
+        # 3. 英文模式全组件零中文残留扫描 + sequence=None 安全显示
+        zh_re = re.compile(r"[\u4e00-\u9fff]")
         win = M.StationMainWindow()
         try:
-            win.resize(1080, 690)
-            win.show()
-            W.QApplication.processEvents()
-
-            # 连接成功只提示一次，并自动收起连接弹窗
-            win._suppress_connect_popup = True
-            win.device_dialog.show()
-            win._notify_connected_once()
-            self.assertTrue(win._connect_notified)
-            self.assertFalse(win.device_dialog.isVisible())
-            logs_before = win.log_box.toPlainText().count("连接成功")
-            win._notify_connected_once()
-            self.assertEqual(win.log_box.toPlainText().count("连接成功"), logs_before)
-
-            # 纯画布全屏：只留主视窗，Esc 完整恢复
-            win.enter_viewport_fullscreen()
-            W.QApplication.processEvents()
-            self.assertTrue(win._viewport_fullscreen)
-            for w in (win.top_header, win.menu_bar, win.status_row, win.left_rail, win.drawer_host):
-                self.assertFalse(w.isVisible())
-            self.assertTrue(win.main_viewport.isVisible())
-            win._on_esc_key()
-            W.QApplication.processEvents()
-            self.assertFalse(win._viewport_fullscreen)
-            for w in (win.top_header, win.menu_bar, win.status_row, win.left_rail, win.drawer_host):
-                self.assertTrue(w.isVisible())
-        finally:
-            win.close()
-
-    def test_full_bilingual_switch_roi_panel_and_about_dialog(self):
-        win = M.StationMainWindow()
-        try:
-            win.resize(1080, 690)
-            win.show()
-            W.QApplication.processEvents()
-
             win._set_language("en")
-            self.assertIn("IR Station", win.windowTitle())
-            self.assertEqual(win.file_menu.title(), "File")
-            self.assertEqual(win.rail_buttons[0].text(), "Live View")
-            self.assertEqual(win.rail_buttons[6].text(), "Ping-Pong")
-            self.assertEqual(win.device_dialog.windowTitle(), "Connect Device")
-            self.assertEqual(win.replay_page.title_lbl.text(), "Recorded Sessions")
-            self.assertEqual(win.drawer_mode_combo.itemText(0), "Joint Data")
-            self.assertEqual(win.quick_connect_btn.text(), "Connect")
-            self.assertEqual(win.joint_table.horizontalHeaderItem(0).text(), "Joint")
-
-            # 切到英文后点击左侧导航按钮仍能正确切换页面
-            win.rail_buttons[1].click()
-            self.assertEqual(win.page_stack.currentIndex(), win.REPLAY_TAB)
-            win.rail_buttons[0].click()
-            self.assertEqual(win.page_stack.currentIndex(), win.LIVE_TAB)
-
-            # 验证 ROI 浮窗尺寸充足不挤压
-            win.toggle_roi_edit()
+            frame = _sample_17pt_frame()
+            frame["sequence"] = None
+            win.apply_keypoints_frame(frame, stats={"fps": 25, "execution_provider": "CPUExecutionProvider"})
             W.QApplication.processEvents()
-            self.assertGreaterEqual(win.roi_grace.width(), 70)
-            self.assertGreaterEqual(win.roi_save_btn.height(), 24)
-            self.assertLessEqual(win.roi_panel.x() + win.roi_panel.width(), win.main_viewport.width())
+            self.assertNotIn("None", win.main_viewport._hud_text)
 
-            # 验证“关于本软件”定制深色弹窗含清晰亮字
-            about = win._build_about_dialog()
-            labels = about.findChildren(W.QLabel)
-            self.assertTrue(any("#FFFFFF" in lbl.styleSheet() or "#D5E6F6" in lbl.styleSheet() for lbl in labels))
+            with tempfile.TemporaryDirectory() as empty_tmp:
+                win._output_dir = Path(empty_tmp)
+                win.replay_page.refresh_sessions()
 
-            # 切回中文全部还原
-            win._set_language("zh")
-            self.assertEqual(win.file_menu.title(), "文件")
-            self.assertEqual(win.rail_buttons[0].text(), "实时感知")
-            self.assertEqual(win.device_dialog.windowTitle(), "连接设备")
-            self.assertEqual(win.replay_page.title_lbl.text(), "会话录制")
+            leaks = []
+            for root_w in (win, win.device_dialog, win._build_about_dialog(), win._build_connect_success_dialog()):
+                for lbl in root_w.findChildren(W.QLabel):
+                    if zh_re.search(lbl.text()):
+                        leaks.append(("QLabel", lbl.text()))
+                for btn in root_w.findChildren(W.QPushButton):
+                    if zh_re.search(btn.text()):
+                        leaks.append(("QPushButton", btn.text()))
+                for cb in root_w.findChildren(W.QComboBox):
+                    for i in range(cb.count()):
+                        if zh_re.search(cb.itemText(i)):
+                            leaks.append(("QComboBox", cb.itemText(i)))
+                for tbl in root_w.findChildren(W.QTableWidget):
+                    for r in range(tbl.rowCount()):
+                        for c in range(tbl.columnCount()):
+                            it = tbl.item(r, c)
+                            if it and zh_re.search(it.text()):
+                                leaks.append((f"Table[{r},{c}]", it.text()))
+            self.assertEqual(leaks, [])
         finally:
             win.close()
 

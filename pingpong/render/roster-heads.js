@@ -6,12 +6,17 @@
   const scriptUrl = document.currentScript.src;
   const assets = new URL(scriptUrl ? '../assets/heads/' : 'assets/heads/', scriptUrl || document.baseURI);
   const roster = new Set(['fan', 'ma', 'wang', 'harimoto', 'sun', 'ovtcharov']);
-  const version = 'fullbody-3';
+  const version = 'fullbody-7';
 
   const model = window.PP.wangModel;
   const buildFallback = model.buildHead;
   const loader = new T.GLTFLoader();
   const pending = new Map();
+
+  function isHairPart(part) {
+    const label = ((part.name || '') + ' ' + (part.material && part.material.name ? part.material.name : '')).toLowerCase();
+    return label.includes('头发') || label.includes('发丝') || label.includes('发型') || label.includes('hair') || label.includes('strand');
+  }
 
   async function loadHead(key) {
     /* 两种取模方式：
@@ -30,10 +35,10 @@
     const center = bounds.getCenter(new T.Vector3());
     if (size.y <= 0) throw new Error('头模尺寸无效');
 
-    // 收窄原头模底部的肩颈外沿，让低头和转头时的底边也能藏进领口。
+    // 收窄原头模底部的肩颈外沿（仅限面部网格），让低头和转头时的底边也能藏进领口。
     const point = new T.Vector3();
     head.traverse(part => {
-      if (!part.isMesh || !part.material.map) return;
+      if (!part.isMesh || !part.material.map || isHairPart(part)) return;
       const position = part.geometry.attributes.position;
       for (let i = 0; i < position.count; i++) {
         part.localToWorld(point.fromBufferAttribute(position, i));
@@ -58,10 +63,19 @@
 
     let texture;
     head.traverse(part => {
-      if (part.isMesh) {
+      if (!part.isMesh) return;
+      const hair = isHairPart(part);
+      if (hair && part.material.map) {
+        part.material.side = T.DoubleSide;
+        part.material.alphaTest = 0.22;
+        part.material.transparent = false;
+        part.material.map.anisotropy = 4;
+        part.castShadow = false;
+        part.receiveShadow = false;
+      } else {
         part.castShadow = true;
         part.receiveShadow = !part.material.map;
-        texture = texture || part.material.map;
+        if (part.material.map && !texture) texture = part.material.map;
       }
     });
     if (!texture) throw new Error('头模缺少面部贴图');
