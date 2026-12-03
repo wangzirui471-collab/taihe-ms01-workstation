@@ -13,9 +13,11 @@ if str(PYTHON_DIR) not in sys.path:
 
 from rtmpose26_body import HALPE26_TO_MEDIA_PIPE, RtmBody26, to_body33_and_26
 
+REPO_MODELS = PYTHON_DIR.parent / "models" / "body26-models"
 ARCHIVE_MODELS = Path(
     r"D:\CodexArchive\2026-10-22\https-github-com-ultralytics-ultralytics-https\outputs\windows_delivery\MS01_Windows_Portable\app\body26-models"
 )
+MODEL_ROOT = REPO_MODELS if (REPO_MODELS / "pose" / "model.onnx").is_file() else ARCHIVE_MODELS
 
 
 class RtmBody26Tests(unittest.TestCase):
@@ -38,10 +40,10 @@ class RtmBody26Tests(unittest.TestCase):
         self.assertEqual(float(arr33[9, 3]), 0.0)
 
     def test_real_onnx_blank_returns_empty_without_ghost(self):
-        if not (ARCHIVE_MODELS / "pose" / "model.onnx").is_file():
-            self.skipTest("缺少本机 body26-models 权重目录")
+        if not (MODEL_ROOT / "pose" / "model.onnx").is_file():
+            self.skipTest("缺少 body26-models 权重目录")
         os.environ.pop("MS01_EXECUTION_PROVIDER", None)
-        backend = RtmBody26(root=ARCHIVE_MODELS, threshold=0.30, max_people=4, required_hits=1)
+        backend = RtmBody26(root=MODEL_ROOT, threshold=0.30, max_people=4, required_hits=1)
         blank = np.zeros((480, 640, 3), dtype=np.uint8)
         res = backend.detect(blank)
         self.assertEqual(res, [])

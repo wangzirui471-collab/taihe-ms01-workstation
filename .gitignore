@@ -10,6 +10,8 @@ outputs/
 # 模型权重
 *.pt
 *.onnx
+!station/models/body26-models/det/model.onnx
+!station/models/body26-models/pose/model.onnx
 *.engine
 *.pth
 

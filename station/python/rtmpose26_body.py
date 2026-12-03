@@ -88,14 +88,20 @@ def _resolve_model_root(root) -> Path:
         if candidate.is_dir():
             return candidate
     asset_env = os.environ.get('MS01_ASSET_ROOT')
-    roots = [Path(asset_env)] if asset_env else []
-    if _ROOT not in roots:
-        roots.append(_ROOT)
-    for item in roots:
-        cand = item / 'body26-models'
+    candidates = []
+    if asset_env:
+        candidates.append(Path(asset_env) / 'body26-models')
+    candidates.extend([
+        _ROOT / 'body26-models',
+        _ROOT.parent / 'models' / 'body26-models',
+    ])
+    for cand in candidates:
+        if (cand / 'det' / 'model.onnx').is_file() and (cand / 'pose' / 'model.onnx').is_file():
+            return cand
+    for cand in candidates:
         if cand.is_dir():
             return cand
-    return _ROOT / 'body26-models'
+    return _ROOT.parent / 'models' / 'body26-models'
 
 
 def _build_session(onnx_path: str, ort):

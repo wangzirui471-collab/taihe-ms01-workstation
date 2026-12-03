@@ -245,13 +245,19 @@ def selectable_devices(lang="zh", force=False):
     return items
 
 
+def resolve_body26_dir(runtime_dir):
+    for cand in (Path(runtime_dir) / "app" / "body26-models", REPO / "station" / "models" / "body26-models"):
+        if (cand / "det" / "model.onnx").is_file() and (cand / "pose" / "model.onnx").is_file():
+            return cand
+    return None
+
+
 def check_model_ready(runtime_dir, rel_paths):
     base = Path(runtime_dir)
     if not rel_paths:
         return True
     if rel_paths == ("body26",):
-        body26_root = base / "app" / "body26-models"
-        return (body26_root / "det" / "model.onnx").is_file() and (body26_root / "pose" / "model.onnx").is_file()
+        return resolve_body26_dir(base) is not None
     if rel_paths == ("hand21",):
         # 兼容 app/hand21-models/det+pose 与 rtmdet/rtmpose 嵌套 end2end.onnx
         hand_root = base / "app" / "hand21-models"
@@ -292,7 +298,8 @@ def lan_origin(value):
 def body_model_args(runtime_dir, model_key):
     app = Path(runtime_dir) / "app"
     if model_key == "rtmpose26":
-        return ["--pose-backend", "rtmpose26", "--pose-model", str(app / "body26-models")]
+        model_dir = resolve_body26_dir(runtime_dir) or (REPO / "station" / "models" / "body26-models")
+        return ["--pose-backend", "rtmpose26", "--pose-model", str(model_dir)]
     mapping = {
         "yolo": "ir18_real_fp32.onnx",
         "yolo_ir": "ir_v4.onnx",
