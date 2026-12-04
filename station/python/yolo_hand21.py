@@ -33,6 +33,25 @@ HAND21_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
                 (15, 16), (13, 17), (17, 18), (18, 19), (19, 20), (0, 17)]
 
 
+def resolve_model(name):
+    """在 station/python、MS01_ASSET_ROOT、仓库 files/app 三处找模型。
+
+    以前固定用 Path(__file__).with_name()，模型其实放在 files/app 下，
+    所以 yolo_thermal 这个后端一选就报"hand model not found"。
+    """
+    here = Path(__file__).resolve().parent
+    candidates = [here / name]
+    root = os.environ.get('MS01_ASSET_ROOT')
+    if root:
+        candidates.append(Path(root) / name)
+    candidates += [here.parents[1] / 'files' / 'app' / name,
+                   here.parent / 'app' / name]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
+
+
 def _nms(boxes, scores, thr):
     x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)

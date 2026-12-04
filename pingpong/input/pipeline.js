@@ -249,7 +249,10 @@
       this.sensorStep = this.lastGoodAt ? V.clamp((sample.time - this.lastGoodAt) / 1000 || dt, 1/120, .06) : dt;
       this.lastGoodAt = sample.time;
       var state = this.hand.read(frame, this.sensorStep);
-      this.calib.update(frame, state.ok ? state : null);
+      var free = this.freeHand.read(frame, this.sensorStep);
+      // 标定只要求"看得见一只手"：现场常常只抬起发球手，或者持拍手贴在身侧，
+      // 以前只认持拍手，标定永远卡在 0%，后面发球/走位整条链都不成立。
+      this.calib.update(frame, state.ok ? state : (free.ok ? free : null));
       var body = this.body.read(frame, this.calib, this.sensorStep);
       if (body.ok) this.lastBodyAt = sample.time;
       if (body.ok) this.stanceFrames = Math.min(12, this.stanceFrames + 1);
@@ -258,7 +261,6 @@
       var world = this.calib.map(frame, state.ok ? state : null, this.sensorStep, body.locomotion);
       var relative = [world[0], world[1] + body.stanceOffset[1], world[2] - Court.HOME];
       var position = [stance.x + relative[0], relative[1], stance.z + relative[2]];
-      var free = this.freeHand.read(frame, this.sensorStep);
       /* 抛球点：任一只手可见就能算。
        * 原来必须非持拍手可见，现场经常是"只抬起发球手、另一只手放身侧"，
        * 或者红外里另一只手被躯干挡住——那种情况 tossPosition 一直是 null，

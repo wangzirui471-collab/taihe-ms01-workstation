@@ -237,6 +237,43 @@ ok('flipX 不交换左右手标签',
 ok('左右修正默认开启',
    new PP.pipeline.Pipeline({ match: new PP.match.Match({ difficulty: 'novice' }) }).frameOpts.flipX === true);
 
+/* 红外里手贴身体/被挡住时，21 点手整块丢。身体模型的腕点还在，
+ * 这时必须退回腕点，否则球拍会钉在原地（现场表现就是"人动了，拍子不动"）。 */
+var wristOnly = mock.makeFrame(0);
+delete wristOnly.hands21;
+var wf = F.parseFrame(wristOnly, { now: 502 });
+var wst = new PP.handTracker.HandTracker({ part: 'right' }).read(wf, 1 / 60);
+ok('没有 21 点手时退回腕点', wst.ok && wst.fallback === true && isFinite(wst.cx) && wst.quality > 0,
+   'cx=' + (wst.cx === null ? 'null' : wst.cx.toFixed(3)));
+var noHandRaw = mock.makeFrame(0);
+delete noHandRaw.hands21;
+noHandRaw.people[0].pose17[10] = [0.64, 0.56, 0.05];
+var nf = F.parseFrame(noHandRaw, { now: 503 });
+ok('腕点也不可信时不乱给手',
+   new PP.handTracker.HandTracker({ part: 'right' }).read(nf, 1 / 60).ok === false);
+
+/* 采集端把对不上腕点的手标成 unassigned。以前直接丢，画面里画了手游戏也收不到。 */
+var unlabeled = mock.makeFrame(0);
+unlabeled.hands21[0].part = 'unassigned';
+unlabeled.hands21[0].person_id = null;
+var uf = F.parseFrame(unlabeled, { now: 504 });
+ok('未标注左右的手按肩线归位', !!uf.hands.right && !uf.hands.left,
+   '右:' + !!uf.hands.right + ' 左:' + !!uf.hands.left);
+
+/* 只抬起发球手（另一只手贴在身侧、腕点也不可信）时，标定也要能完成。 */
+var leftOnlyMatch = new PP.match.Match({ difficulty: 'novice', firstServer: 'ai' });
+var leftOnly = new PP.pipeline.Pipeline({ match: leftOnlyMatch, part: 'right' });
+for (var lf = 0; lf < 20; lf++) {
+  var rawL = mock.makeFrame(lf / 60);
+  rawL.people[0].pose17[10] = [0.64, 0.56, 0.02];
+  rawL.hands21 = [{ part: 'left', person_id: 1, state: 'observed',
+    valid_indices: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],
+    points: rawL.hands21[0].points.map(function (q) { return [q[0] - 0.30, q[1], q[2]]; }) }];
+  leftOnly.inbox.push({ raw: rawL, time: Date.now() + lf * 16 });
+  leftOnly.step(1 / 60);
+}
+ok('只看到发球手也能完成标定', leftOnly.calib.isReady());
+
 // 发球：看到发球手就发，不再要求"上抬后回落"的抛球手势
 var serveMatch = new PP.match.Match({ difficulty: 'novice', firstServer: 'player',
                                       rng: function () { return 0.5; } });
@@ -397,7 +434,9 @@ for (var f=0;f<15;f++) {
   standing.pending=bodyOnly;
   stanceOutput=standing.step(1/60);
 }
-ok('只有身体骨骼也能完成自动模式的站姿标定', stanceOutput.stanceReady && !stanceOutput.calibrated && stanceOutput.body.ok);
+ok('只有身体骨骼也能进入自动模式站姿就绪', stanceOutput.stanceReady && stanceOutput.body.ok);
+// 现在腕点会当兜底手用，所以手部标定也能从腕点完成——这正是"手贴身体"场景要的行为。
+ok('腕点兜底也能完成手部标定', stanceOutput.calibrated);
 
 section('13. 组合发球和体感辅助回球');
 var court = PP.court;

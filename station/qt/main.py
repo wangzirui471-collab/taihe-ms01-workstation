@@ -278,6 +278,9 @@ class StationMainWindow(W.QMainWindow):
         self._worker_output = self._output_dir / "hand_face_viewer"
         self._worker_retries = 0
         self._worker_stopping = False
+        # 帧率衰减看门狗：低帧率持续多久了、已经自动重启过几次
+        self._slow_fps_since = 0.0
+        self._watchdog_restarts = 0
         self._retry_timer = C.QTimer(self)
         self._retry_timer.setSingleShot(True)
         self._retry_timer.timeout.connect(self._on_retry_timeout)
@@ -2008,11 +2011,51 @@ class StationMainWindow(W.QMainWindow):
         fps_val = float(stats.get("body_updates_hz") or stats.get("fps") or 0.0)
         if fps_val > 0:
             self._set_badge(self.fps_badge, f"{fps_val:.0f} fps", "ok")
+        self._watch_frame_rate(fps_val, provider)
         if stats.get("capture_state") == "streaming":
             self._set_badge(self.cam_badge, self._tr("相机 在线", "Camera Live"), "good")
             self._set_badge(self.backend_badge, self._tr("后端 运行中", "Backend Running"), "good")
             if self._worker_proc is not None:
                 self._notify_connected_once()
+
+    def _watch_frame_rate(self, fps_val, provider):
+        """帧率长时间掉下去就重开采集进程。
+
+        采集进程跑久了会变慢（实测 17 fps → 5 fps，检测器单帧 6.5 ms → 56 ms），
+        原因是 onnxruntime DirectML 的原生分配器持续增长，Python 侧无法释放。
+        与其等用户发现"越玩越卡"，不如自动换一个干净进程。
+        """
+        if self._worker_proc is None:
+            self._slow_fps_since = 0.0
+            return
+        now = time.time()
+        started = (self._capture_started_ns or 0) / 1e9
+        uptime = now - started if started else 0.0
+        if fps_val and fps_val < S.WATCHDOG_MIN_FPS and uptime >= S.WATCHDOG_MIN_UPTIME:
+            if not self._slow_fps_since:
+                self._slow_fps_since = now
+            slow_for = now - self._slow_fps_since
+        else:
+            self._slow_fps_since = 0.0
+            slow_for = 0.0
+        if not S.watchdog_should_restart(fps_val, uptime, provider, slow_for, self._watchdog_restarts):
+            return
+        self._watchdog_restarts += 1
+        self._slow_fps_since = 0.0
+        self.append_log(self._tr(
+            f"帧率连续 {slow_for:.0f} 秒低于 {S.WATCHDOG_MIN_FPS:.0f} fps（当前 {fps_val:.1f}），"
+            f"自动重启采集进程（第 {self._watchdog_restarts}/{S.WATCHDOG_MAX_RESTARTS} 次）",
+            f"Capture ran below {S.WATCHDOG_MIN_FPS:.0f} fps for {slow_for:.0f}s "
+            f"(now {fps_val:.1f}); restarting capture "
+            f"({self._watchdog_restarts}/{S.WATCHDOG_MAX_RESTARTS})",
+        ))
+        C.QTimer.singleShot(0, self._restart_slow_capture)
+
+    def _restart_slow_capture(self):
+        if self._worker_proc is None or self._closing:
+            return
+        self.disconnect_capture()
+        C.QTimer.singleShot(1200, lambda: self.start_capture(from_retry=True))
 
     def _refresh_stats_badges(self, kp, stats):
         stale = bool((kp or {}).get("stale"))

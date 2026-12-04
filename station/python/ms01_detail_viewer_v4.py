@@ -191,8 +191,8 @@ class DetailEngine:
         elif hand_backend=='yolo_thermal' and self.enable_hands:
             # Close-range thermal hand model. Same detail contract as RTMHand21, so
             # the drawing path is untouched; it only differs in what it sees.
-            from yolo_hand21 import YoloHand21
-            self.hand21_backend=YoloHand21(Path(__file__).with_name('hand_thermal.onnx'),
+            from yolo_hand21 import YoloHand21, resolve_model
+            self.hand21_backend=YoloHand21(resolve_model('hand_thermal.onnx'),
                                           conf=.30, iou=.45, owner=self)
         def base(name):
             return python.BaseOptions(model_asset_buffer=(ROOT/name).read_bytes(),

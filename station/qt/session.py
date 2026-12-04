@@ -41,10 +41,12 @@ BODY_MODELS_EN = {
 
 HAND_MODELS = [
     ("rtmpose", "RTMPose 手部 21 点", ("hand21",)),
+    ("yolo_thermal", "热成像手部 21 点（FreiHAND 迁移）", ("hand_thermal",)),
     ("off", "不启用手部", ()),
 ]
 HAND_MODELS_EN = {
     "rtmpose": "RTMPose Hand 21-pt",
+    "yolo_thermal": "Thermal Hand 21-pt (FreiHAND)",
     "off": "Hands Off",
 }
 
@@ -130,6 +132,35 @@ def can_retry_capture(exit_code, reason, capture_state):
 def capture_retry_delay_ms(retries):
     """指数退避，上限 20 秒。"""
     return min(20000, 2000 * (1 << min(int(retries), 4)))
+
+
+# ---- 帧率衰减看门狗 -------------------------------------------------------
+# 采集进程跑久了会越来越慢：实测同一套参数冷启动 17~18 fps，连续跑 25 分钟后
+# 掉到 5~6 fps，每一帧的检测器耗时从 6.5 ms 涨到 56 ms。用 tracemalloc 看，Python
+# 侧 50 秒只涨 9 MB（还是稳态的两帧缓冲），而进程常驻内存 50 秒涨 100+ MB ——
+# 也就是说增长发生在 onnxruntime DirectML 的原生分配器里，改 Python 代码解决不了。
+# 办法是：帧率连续低于阈值就自动重开一次采集，把进程换掉。
+WATCHDOG_MIN_FPS = 8.0          # 低于这个帧率算异常（冷启动实测 17 fps）
+WATCHDOG_HOLD_SECONDS = 25.0    # 连续异常这么久才动手，避开开机预热和切模型
+WATCHDOG_MIN_UPTIME = 90.0      # 刚启动 90 秒内不判，等模型加载和首帧稳定
+WATCHDOG_MAX_RESTARTS = 3       # 一次运行最多自动重启 3 次，防止死循环
+
+
+def watchdog_should_restart(fps, uptime_s, provider, slow_for_s, restarts):
+    """帧率长时间异常时是否该重开采集进程。
+
+    只在 GPU 路径上生效：CPU 回退模式本来就慢，重启也救不了。
+    """
+    if restarts >= WATCHDOG_MAX_RESTARTS:
+        return False
+    if uptime_s < WATCHDOG_MIN_UPTIME:
+        return False
+    if not fps or fps >= WATCHDOG_MIN_FPS:
+        return False
+    text = (provider or "").lower()
+    if "dml" not in text and "directml" not in text and "cuda" not in text:
+        return False
+    return slow_for_s >= WATCHDOG_HOLD_SECONDS
 
 
 def capture_failure(code, log=""):
@@ -258,6 +289,8 @@ def check_model_ready(runtime_dir, rel_paths):
         return True
     if rel_paths == ("body26",):
         return resolve_body26_dir(base) is not None
+    if rel_paths == ("hand_thermal",):
+        return (base / "app" / "hand_thermal.onnx").is_file()
     if rel_paths == ("hand21",):
         # 兼容 app/hand21-models/det+pose 与 rtmdet/rtmpose 嵌套 end2end.onnx
         hand_root = base / "app" / "hand21-models"
@@ -348,7 +381,7 @@ def worker_command(
             "--rotate",
             str(rotate),
             "--hand-budget",
-            "1",
+            "2",
             "--pose-conf",
             f"{pose_conf:.2f}",
             "--pose-tracking",
@@ -377,6 +410,8 @@ def worker_command(
         argv.extend(body_model_args(runtime, body_key))
         if hand_key == "off":
             argv.append("--no-hands")
+        elif hand_key == "yolo_thermal":
+            argv.extend(["--hand-backend", "yolo_thermal"])
         else:
             argv.extend(["--hand-backend", "rtmpose"])
         if fps:

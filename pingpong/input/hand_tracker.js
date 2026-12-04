@@ -42,42 +42,60 @@
     var empty = { ok: false, part: this.part, cx: null, cy: null,
                   palmWidth: null, grip: 0, normal: [0, 0, -1],
                   swingSpeed: 0, swingDir: [0, 0, 0], spinBias: [0, 0, 0],
-                  quality: 0, validCount: 0 };
+                  quality: 0, validCount: 0, fallback: false };
     if (!frame || !frame.ok) return empty;
     var h = frame.hands && frame.hands[this.part];
-    if (!h) return empty;
-    var pts = h.points, valid = {};
-    for (var i = 0; i < h.valid.length; i++) valid[h.valid[i]] = true;
-    var mcp = [5, 9, 13, 17].filter(function (i) { return valid[i]; });
-    if (mcp.length < 3) return empty;
-
-    var xs = mcp.map(function (i) { return pts[i][0]; });
-    var ys = mcp.map(function (i) { return pts[i][1]; });
-    var cx = median(xs), cy = median(ys);
-    var pw = (valid[5] && valid[17])
-      ? Math.hypot(pts[5][0] - pts[17][0], pts[5][1] - pts[17][1])
-      : Math.max(0.02, 0.08 * (xs.length / 4));
-
-    // 握拍程度：四指尖到掌心的平均距离 / 掌宽，越小越像握拍
-    var tips = [8, 12, 16, 20].filter(function (i) { return valid[i]; });
-    var grip = 0.5;
-    if (tips.length && pw > 1e-6) {
-      var s = 0;
-      for (var t = 0; t < tips.length; t++) {
-        s += Math.hypot(pts[tips[t]][0] - cx, pts[tips[t]][1] - cy);
-      }
-      grip = V.clamp(1 - (s / tips.length) / pw / 1.15, 0, 1);
+    var pts = null, cx = null, cy = null, pw = 0, grip = 0.5, normal = [0, 0, -1];
+    var quality = 0, fromWrist = false, mcp = [], tilt = 0, roll = 0;
+    if (h) {
+      pts = h.points;
+      var valid = {};
+      for (var i = 0; i < h.valid.length; i++) valid[h.valid[i]] = true;
+      mcp = [5, 9, 13, 17].filter(function (k) { return valid[k]; });
     }
+    if (h && mcp.length >= 3) {
+      var xs = mcp.map(function (k) { return pts[k][0]; });
+      var ys = mcp.map(function (k) { return pts[k][1]; });
+      cx = median(xs); cy = median(ys);
+      pw = (valid[5] && valid[17])
+        ? Math.hypot(pts[5][0] - pts[17][0], pts[5][1] - pts[17][1])
+        : Math.max(0.02, 0.08 * (xs.length / 4));
 
-    // 掌平面：u = 食指根 - 拇指侧根, v = 中指方向
-    var u = valid[9] && valid[5]
-      ? [pts[9][0] - pts[5][0], pts[9][1] - pts[5][1], 0] : [0.04, 0, 0];
-    var finger = valid[12] && valid[9]
-      ? [pts[12][0] - pts[9][0], pts[12][1] - pts[9][1], 0] : [0, -0.08, 0];
-    var tilt = Math.atan2(finger[0], -finger[1]);          // 左右倾腕
-    var roll = Math.atan2(u[1], u[0] + 1e-6);              // 拍面前倾/后仰
-    // 玩家拍面朝 -z；倾腕改变 x 分量，roll 改变 y 分量
-    var normal = norm([Math.sin(tilt) * 0.75, Math.sin(roll) * 0.45, -1]);
+      // 握拍程度：四指尖到掌心的平均距离 / 掌宽，越小越像握拍
+      var tips = [8, 12, 16, 20].filter(function (k) { return valid[k]; });
+      if (tips.length && pw > 1e-6) {
+        var s = 0;
+        for (var t = 0; t < tips.length; t++) {
+          s += Math.hypot(pts[tips[t]][0] - cx, pts[tips[t]][1] - cy);
+        }
+        grip = V.clamp(1 - (s / tips.length) / pw / 1.15, 0, 1);
+      }
+
+      // 掌平面：u = 食指根 - 拇指侧根, v = 中指方向
+      var u = valid[9] && valid[5]
+        ? [pts[9][0] - pts[5][0], pts[9][1] - pts[5][1], 0] : [0.04, 0, 0];
+      var finger = valid[12] && valid[9]
+        ? [pts[12][0] - pts[9][0], pts[12][1] - pts[9][1], 0] : [0, -0.08, 0];
+      tilt = Math.atan2(finger[0], -finger[1]);              // 左右倾腕
+      roll = Math.atan2(u[1], u[0] + 1e-6);                  // 拍面前倾/后仰
+      // 玩家拍面朝 -z；倾腕改变 x 分量，roll 改变 y 分量
+      normal = norm([Math.sin(tilt) * 0.75, Math.sin(roll) * 0.45, -1]);
+      quality = h.quality * (mcp.length / 4);
+    } else {
+      /* 21 点手没出来时的兜底：用身体模型的腕点。
+       * 红外里手贴着身体、被躯干挡住、或者手心对着镜头时，手部检测经常整块丢，
+       * 但腕点（肩肘腕三点重建）几乎一直在。只拿腕点算掌心至少能让球拍跟着手走，
+       * 不会出现"人在动、拍子钉在原地"的假死。掌宽用肩宽比例估，法线用默认值。 */
+      var wrist = frame.pose17 && frame.pose17[this.part === 'right' ? K.COCO.R_WRIST : K.COCO.L_WRIST];
+      if (!wrist || !isFinite(wrist[0]) || !isFinite(wrist[1]) || (wrist[2] !== undefined && wrist[2] < 0.22)) return empty;
+      var ls = frame.pose17[K.COCO.L_SHOULDER], rs = frame.pose17[K.COCO.R_SHOULDER];
+      var sw = (ls && rs && isFinite(ls[0]) && isFinite(rs[0]) && isFinite(ls[1]) && isFinite(rs[1]))
+        ? Math.hypot(ls[0] - rs[0], ls[1] - rs[1]) : 0.24;
+      cx = wrist[0]; cy = wrist[1];
+      pw = Math.max(0.02, sw * 0.22);
+      quality = 0.35;
+      fromWrist = true;
+    }
 
     // 自适应平滑的掌心位置与挥拍速度
     var raw = [cx, cy];
@@ -107,8 +125,9 @@
       swingSpeed: swingSpeed,
       swingDir: norm([vx, -vy, -0.35]),
       spinBias: spinBias,
-      quality: h.quality * (mcp.length / 4),
+      quality: quality,
       validCount: mcp.length,
+      fallback: fromWrist,
       points: pts
     };
   };

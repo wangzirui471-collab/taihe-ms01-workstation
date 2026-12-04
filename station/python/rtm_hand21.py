@@ -9,6 +9,41 @@ import numpy as np
 from detail_geometry import associate,hand_box
 
 
+def nearest_person(point, people):
+    """离手最近的人。返回 (距离, pid, pose)，pose 用来判左右。"""
+    best = None
+    for pid, arr, _ in people:
+        if arr is None or len(arr) < 7:
+            continue
+        ls, rs = arr[5], arr[6]
+        if ls[3] >= .2 and rs[3] >= .2:
+            cx, cy = (ls[0] + rs[0]) * .5, (ls[1] + rs[1]) * .5
+        else:
+            vis = np.asarray(arr)[np.asarray(arr)[:, 3] >= .2]
+            if len(vis) == 0:
+                continue
+            cx, cy = float(vis[:, 0].mean()), float(vis[:, 1].mean())
+        d = float(np.hypot(point[0] - cx, point[1] - cy))
+        if best is None or d < best[0]:
+            best = (d, pid, arr)
+    return best
+
+
+def side_from_shoulders(point, arr):
+    """用左肩 -> 右肩的向量判断手在身体哪一侧；画面旋转 180°、镜像都不影响。"""
+    if arr is None or len(arr) < 7:
+        return None
+    ls, rs = arr[5], arr[6]
+    if ls[3] < .2 or rs[3] < .2:
+        return None
+    vx, vy = float(rs[0] - ls[0]), float(rs[1] - ls[1])
+    if abs(vx) + abs(vy) < 1e-6:
+        return None
+    dot = ((point[0] - (ls[0] + rs[0]) * .5) * vx
+           + (point[1] - (ls[1] + rs[1]) * .5) * vy)
+    return 'right' if dot >= 0 else 'left'
+
+
 def same_hand_points(a,sa,b,sb):
     """Only near-identical reliable wrist/palm AND finger shapes are duplicates."""
     a,b=np.asarray(a),np.asarray(b)
@@ -208,7 +243,18 @@ class RTMHand21:
             elif not refreshed:continue
             normalized=points/[width,height]
             owner=associate(normalized[0],anchors) if score[0]>=.3 else None
-            pid,side=owner if owner else (None,'unassigned')
+            if owner:
+                pid,side=owner
+            else:
+                # 手腕锚点缺失（红外里手贴身体时最常见）也要给手一个主人和左右，
+                # 否则下游按 unassigned 丢弃：画面里画了手，游戏里一只都收不到。
+                near=nearest_person(normalized[0],people)
+                limit=9. if len(people)<=1 else .55
+                if near and near[0]<=limit:
+                    pid=near[1]
+                    side=side_from_shoulders(normalized[0],near[2]) or 'unassigned'
+                else:
+                    pid,side=None,'unassigned'
             detail=dict(kind='hand',hand_id=track['id'],person_id=pid,part=side,
                         points=np.column_stack([normalized,np.zeros(21)]).tolist(),
                         point_scores=score.tolist(),point_score_threshold=.3,
@@ -266,14 +312,16 @@ class RTMHand21:
         owners={}
         for detail in details:
             key=(detail['person_id'],detail['part'])
-            if key[0] is None:continue
-            anchor=next(a for a in anchors if a[:2]==key)
+            if key[0] is None or key[1] not in ('left','right'):continue
+            # 独立检测出的手可能没有腕点锚（身体模型丢了手臂），这时不做重复腕点裁决。
+            anchor=next((a for a in anchors if a[:2]==key),None)
+            if anchor is None:continue
             distance=float(np.linalg.norm(np.asarray(detail['points'][0][:2])-anchor[2:4]))
             cost=(distance,-detail['point_scores'][0],detail['hand_id'])
             if key not in owners or cost<owners[key][0]:owners[key]=(cost,detail)
         for detail in details:
             key=(detail['person_id'],detail['part'])
-            if key[0] is not None and owners[key][1] is not detail:
+            if key in owners and owners[key][1] is not detail:
                 detail.update(person_id=None,part='unassigned',ownership='duplicate_wrist_rejected')
         self.previous_gray=gray.copy()
         self.previous_at=now

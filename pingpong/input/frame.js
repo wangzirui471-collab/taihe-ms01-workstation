@@ -170,8 +170,22 @@
       if (h.person_id !== undefined && h.person_id !== null && target.id !== undefined
           && h.person_id !== target.id) continue;
       var part = h.part;
-      if (part !== 'left' && part !== 'right') continue;
-      if (opts.mirror) part = part === 'left' ? 'right' : 'left';
+      if (part !== 'left' && part !== 'right') {
+        /* 采集端会把"没对上身体腕点"的手标成 unassigned（红外里手贴着身体、
+         * 手臂和躯干同温时，身体模型经常给不出腕点）。以前这里直接 continue，
+         * 结果是画面里明明画出了 21 点手，游戏却一只都收不到。
+         * 现在用肩线判断手在身体哪一侧：肩宽向量由左肩指向右肩，
+         * 手落在向量正方向就是右手。旋转 180°、镜像都不影响。 */
+        var hp = h.points[0] || h.points[9] || null;
+        var ls = pose[5], rs = pose[6];
+        if (hp && ls && rs && ls[2] >= 0.15 && rs[2] >= 0.15) {
+          var svx = rs[0] - ls[0], svy = rs[1] - ls[1];
+          var hvx = hp[0] - (ls[0] + rs[0]) / 2, hvy = hp[1] - (ls[1] + rs[1]) / 2;
+          part = (hvx * svx + hvy * svy) >= 0 ? 'right' : 'left';
+        } else {
+          part = opts.playerPart || 'right';
+        }
+      } else if (opts.mirror) part = part === 'left' ? 'right' : 'left';
       if (hands[part]) continue;
       var valid = Array.isArray(h.valid_indices)
         ? h.valid_indices.filter(function (x) { return Number.isInteger(x) && x >= 0 && x < 21; })
